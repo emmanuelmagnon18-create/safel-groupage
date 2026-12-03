@@ -3460,7 +3460,7 @@ function viewSettings(){
   const hasLocalData = !!localStorage.getItem(LS_DB_LOCAL) || hasLegacy;
   const legacyInfo = db.migrations && db.migrations.legacyImportInfo ? db.migrations.legacyImportInfo : null;
   const legacyBlock = cloudEnabled
-    ? `<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Base cloud Supabase active","Supabase cloud database active")}</p><p class="small muted">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils connectés. Les données locales de l'ancienne version restent conservées dans le navigateur ; elles peuvent être importées par l'administrateur.","Accounts, orders, payments and taxes are shared across connected devices. Local data from the previous version remains in the browser and can be imported by the administrator.")}</p>${hasLocalData?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8;margin-bottom:8px"><b class="small">⚠️ ${tr("Ancienne base locale détectée","Local previous database detected")}</b><p class="small muted">${tr("Exportez d'abord la base locale, puis importez-la vers Supabase. L'import remplace les données cloud actuelles.","Export the local database first, then import it to Supabase. The import replaces current cloud data.")}</p><div class="doc-actions mt-1"><button class="btn btn-sm btn-outline" onclick="exportLocalBackup()">⬇️ ${tr("Télécharger la base locale","Download local database")}</button><button class="btn btn-sm btn-outline" onclick="cloudImportLocalData()">♻️ ${tr("Importer vers Supabase","Import to Supabase")}</button></div></div>`:""}`
+    ? `<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Base cloud Supabase active","Supabase cloud database active")}</p><p class="small muted">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils connectés. Les données locales de l'ancienne version restent conservées dans le navigateur ; elles peuvent être importées par l'administrateur.","Accounts, orders, payments and taxes are shared across connected devices. Local data from the previous version remains in the browser and can be imported by the administrator.")}</p>${hasLocalData?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8;margin-bottom:8px"><b class="small">⚠️ ${tr("Ancienne base locale détectée","Local previous database detected")}</b><p class="small muted">${tr("Exportez d'abord la base locale, puis importez-la vers Supabase. L'import remplace les données cloud actuelles.","Export the local database first, then import it to Supabase. The import replaces current cloud data.")}</p><div class="doc-actions mt-1"><button class="btn btn-sm btn-outline" onclick="exportLocalBackup()">⬇️ ${tr("Télécharger la base locale","Download local database")}</button><button class="btn btn-sm btn-outline" onclick="cloudImportLocalData()">♻️ ${tr("Importer vers Supabase","Import to Supabase")}</button></div></div>`:""}<div class="order-box" style="margin-bottom:8px"><b class="small">📂 ${tr("Importer depuis un autre appareil","Import from another device")}</b><p class="small muted">${tr("Choisissez un fichier JSON exporté depuis l'ancienne version. Les comptes et leurs mots de passe seront recréés dans Supabase.","Choose a JSON backup exported from the previous version. Accounts and passwords will be recreated in Supabase.")}</p><label class="btn btn-sm btn-outline" style="cursor:pointer">${tr("Choisir un fichier JSON","Choose JSON file")}<input type="file" accept=".json,application/json" style="display:none" onchange="cloudImportFile(this)"></label></div>`
     : (db.migrations && db.migrations.legacyV1 && db.migrations.legacyImportMode!=="dismissed")
     ? `<p class="small muted">${tr("Ancienne base importée","Previous database imported")}${db.migrations.legacyImportedAt?" "+tr("le","on")+" "+esc(fmtDateTime(db.migrations.legacyImportedAt)):""} (${esc(db.migrations.legacyImportMode||"auto")}).</p>
        ${legacyInfo?`<div class="pay-line"><span>${tr("Comptes repris","Accounts restored")}</span><b>${legacyInfo.users||0}</b></div><div class="pay-line"><span>${tr("Commandes reprises","Orders restored")}</span><b>${legacyInfo.orders||0}</b></div><div class="pay-line"><span>${tr("Paiements repris","Payments restored")}</span><b>${legacyInfo.payments||0}</b></div><div class="pay-line"><span>${tr("Taxes reprises","Taxes restored")}</span><b>${legacyInfo.taxes||0}</b></div>`:""}
@@ -3520,9 +3520,26 @@ function exportLocalBackup(){
   downloadFile("safel-groupage-base-locale.json",JSON.stringify(local,null,2),"application/json");
   toast(tr("Base locale exportée.","Local database exported."));
 }
-async function cloudImportLocalData(){
+function cloudImportFile(input){
+  const file = input.files && input.files[0];
+  input.value = "";
+  if(!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try{
+      let data = JSON.parse(reader.result);
+      if(!data || !Array.isArray(data.users) || !Array.isArray(data.cycles)) throw new Error("format");
+      if(data.version===1 || (Array.isArray(data.taxes) && !Array.isArray(data.arrivals))) data = convertLegacyDB(data);
+      cloudImportLocalData(data);
+    }catch(e){
+      toast(tr("Fichier de sauvegarde invalide.","Invalid backup file."), "error");
+    }
+  };
+  reader.readAsText(file);
+}
+async function cloudImportLocalData(localOverride){
   if(!cloudEnabled || !sbc) return;
-  const local = localDataForCloud();
+  const local = localOverride || localDataForCloud();
   if(!local) return toast(tr("Aucune base locale détectée dans ce navigateur.","No local database found in this browser."), "error");
   const me = currentUser();
   if(!me) return;
@@ -3547,6 +3564,12 @@ async function cloudImportLocalData(){
           const j = await r.json().catch(()=>({}));
           if(r.ok && j.user && j.user.id) authId = j.user.id;
         }
+      }catch(e){}
+    }
+    if(!authId){
+      try{
+        const found = await sbc.rpc("admin_auth_user_id",{p_email:email});
+        if(!found.error && found.data) authId = found.data;
       }catch(e){}
     }
     if(authId) idMap[lu.id] = authId;
