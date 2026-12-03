@@ -2158,10 +2158,17 @@ function viewClientPackages(){
     <td class="t-center">${r.allocation.qty}</td><td class="t-center">${r.picked}</td><td class="t-center"><b>${r.remaining}</b></td>
     <td>${badge(t(PICK_LABEL[r.state]),PICK_TONE[r.state])}</td>
   </tr>`).join("");
+  const cards = rows.map(r=>`<div class="order-card">
+    <div class="flex between center gap-1 wrap"><b>${esc(r.arrival.ref)}</b>${badge(t(PICK_LABEL[r.state]),PICK_TONE[r.state])}</div>
+    <div class="small muted" style="margin-top:2px">${esc(fmtDate(r.arrival.arrivalDate))} · ${esc(cycleName(r.arrival.cycleId))}</div>
+    <div class="thumb-text" style="margin-top:8px"><span class="mini-thumb">${mediaHTML(r.product||{})}</span><div><b>${esc(r.product?r.product.name:"—")}</b><small>${tr("Quantité arrivée","Arrived quantity")} : ${r.allocation.qty}</small></div></div>
+    <div class="pay-line"><span>${t("Quantité récupérée")}</span><b>${r.picked}</b></div>
+    <div class="pay-line"><span>${t("Quantité restante")}</span><b>${r.remaining}</b></div>
+  </div>`).join("");
   $("#app").innerHTML = shell("packages", `
     ${pageHead(t("Mes colis à récupérer"),tr("Suivi de la récupération de vos colis par arrivage.","Track collection of your packages by arrival."))}
     <div class="kpi-grid"><div class="kpi blue"><div class="k-label">📦 ${t("Colis restants")}</div><div class="k-value">${sum(rows,r=>r.remaining)}</div></div><div class="kpi green"><div class="k-label">✅ ${t("Colis récupérés")}</div><div class="k-value">${sum(rows,r=>r.picked)}</div></div></div>
-    <div class="card">${rows.length?`<div class="table-wrap"><table class="data"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité arrivée")}</th><th class="t-center">${t("Quantité récupérée")}</th><th class="t-center">${t("Quantité restante")}</th><th>${t("Statut")}</th></tr></thead><tbody>${html}</tbody></table></div>`:emptyState("📦",tr("Aucun colis","No package"),tr("Vos colis arrivés apparaîtront ici.","Your arrived packages will appear here."))}</div>
+    <div class="card">${rows.length?`<div class="order-cards">${cards}</div><div class="table-wrap order-table-desktop"><table class="data"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité arrivée")}</th><th class="t-center">${t("Quantité récupérée")}</th><th class="t-center">${t("Quantité restante")}</th><th>${t("Statut")}</th></tr></thead><tbody>${html}</tbody></table></div>`:emptyState("📦",tr("Aucun colis","No package"),tr("Vos colis arrivés apparaîtront ici.","Your arrived packages will appear here."))}</div>
     <p class="table-note">${tr("Les taxes restent calculées sur toutes les quantités arrivées, même si vous n'avez pas encore récupéré vos colis.","Taxes remain calculated on all arrived quantities, even if you have not yet collected your packages.")}</p>`);
 }
 function viewClientDocuments(){
