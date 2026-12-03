@@ -1519,7 +1519,7 @@ function openNotifications(){
   const u = currentUser(); if(!u) return;
   const list = db.notifications.filter(n=>n.userId===u.id).sort((a,b)=>new Date(b.date)-new Date(a.date));
   list.forEach(n=>n.read=true); saveDB();
-  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").catch(()=>{});
+  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").then(()=>{},()=>{});
   $$(".topbar .icon-btn").forEach(btn=>{ if(btn.getAttribute("onclick")==="openNotifications()"){ const d=btn.querySelector(".dot"); if(d) d.remove(); } });
   const body = list.length ? `<div>${list.map(n=>`
     <div class="notif-item"><div class="notif-ico">${n.type==="payment"?"💳":n.type==="tax"?"🧮":"🔔"}</div><div><b>${esc(n.message)}</b><small>${esc(fmtDateTime(n.date))}</small></div></div>
@@ -2185,7 +2185,7 @@ function markAllRead(){
   const u = currentUser();
   db.notifications.filter(n=>n.userId===u.id).forEach(n=>n.read=true);
   saveDB();
-  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").catch(()=>{});
+  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").then(()=>{},()=>{});
   render();
 }
 function viewProfile(){
@@ -3457,9 +3457,10 @@ function viewSettings(){
   const size = (JSON.stringify(db).length/1024).toFixed(1);
   const logs = db.logs.slice(0,25).map(l=>`<div class="log-item"><span>${esc(l.action)}</span><span class="muted nowrap">${esc(userName(l.userId))} · ${esc(fmtDateTime(l.date))}</span></div>`).join("");
   const hasLegacy = !!localStorage.getItem(LEGACY_DB_KEYS[0]);
+  const hasLocalData = !!localStorage.getItem(LS_DB_LOCAL) || hasLegacy;
   const legacyInfo = db.migrations && db.migrations.legacyImportInfo ? db.migrations.legacyImportInfo : null;
   const legacyBlock = cloudEnabled
-    ? `<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Base cloud Supabase active","Supabase cloud database active")}</p><p class="small muted">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils connectés. Les données locales de l'ancienne version restent conservées dans le navigateur ; elles peuvent être importées par l'administrateur.","Accounts, orders, payments and taxes are shared across connected devices. Local data from the previous version remains in the browser and can be imported by the administrator.")}</p>`
+    ? `<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Base cloud Supabase active","Supabase cloud database active")}</p><p class="small muted">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils connectés. Les données locales de l'ancienne version restent conservées dans le navigateur ; elles peuvent être importées par l'administrateur.","Accounts, orders, payments and taxes are shared across connected devices. Local data from the previous version remains in the browser and can be imported by the administrator.")}</p>${hasLocalData?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8;margin-bottom:8px"><b class="small">⚠️ ${tr("Ancienne base locale détectée","Local previous database detected")}</b><p class="small muted">${tr("Exportez d'abord la base locale, puis importez-la vers Supabase. L'import remplace les données cloud actuelles.","Export the local database first, then import it to Supabase. The import replaces current cloud data.")}</p><div class="doc-actions mt-1"><button class="btn btn-sm btn-outline" onclick="exportLocalBackup()">⬇️ ${tr("Télécharger la base locale","Download local database")}</button><button class="btn btn-sm btn-outline" onclick="cloudImportLocalData()">♻️ ${tr("Importer vers Supabase","Import to Supabase")}</button></div></div>`:""}`
     : (db.migrations && db.migrations.legacyV1 && db.migrations.legacyImportMode!=="dismissed")
     ? `<p class="small muted">${tr("Ancienne base importée","Previous database imported")}${db.migrations.legacyImportedAt?" "+tr("le","on")+" "+esc(fmtDateTime(db.migrations.legacyImportedAt)):""} (${esc(db.migrations.legacyImportMode||"auto")}).</p>
        ${legacyInfo?`<div class="pay-line"><span>${tr("Comptes repris","Accounts restored")}</span><b>${legacyInfo.users||0}</b></div><div class="pay-line"><span>${tr("Commandes reprises","Orders restored")}</span><b>${legacyInfo.orders||0}</b></div><div class="pay-line"><span>${tr("Paiements repris","Payments restored")}</span><b>${legacyInfo.payments||0}</b></div><div class="pay-line"><span>${tr("Taxes reprises","Taxes restored")}</span><b>${legacyInfo.taxes||0}</b></div>`:""}
@@ -3503,6 +3504,82 @@ function exportBackup(){
   const stamp = todayISO();
   downloadFile(`safel-groupage-sauvegarde-${stamp}.json`,JSON.stringify(db,null,2),"application/json");
   toast(tr("Sauvegarde exportée.","Backup exported."));
+}
+function localDataForCloud(){
+  try{
+    const raw = localStorage.getItem(LS_DB_LOCAL);
+    if(raw){ const d=JSON.parse(raw); if(d && Array.isArray(d.users) && d.users.length) return d; }
+    const v1 = localStorage.getItem(LEGACY_DB_KEYS[0]);
+    if(v1){ const d=JSON.parse(v1); if(d && Array.isArray(d.users) && d.users.length) return convertLegacyDB(d); }
+  }catch(e){}
+  return null;
+}
+function exportLocalBackup(){
+  const local = localDataForCloud();
+  if(!local) return toast(tr("Aucune base locale détectée.","No local database found."), "error");
+  downloadFile("safel-groupage-base-locale.json",JSON.stringify(local,null,2),"application/json");
+  toast(tr("Base locale exportée.","Local database exported."));
+}
+async function cloudImportLocalData(){
+  if(!cloudEnabled || !sbc) return;
+  const local = localDataForCloud();
+  if(!local) return toast(tr("Aucune base locale détectée dans ce navigateur.","No local database found in this browser."), "error");
+  const me = currentUser();
+  if(!me) return;
+  const localUsers = local.users || [];
+  if(!confirm(tr(`Importer ${localUsers.length} compte(s) et les données locales vers Supabase ? Les données cloud actuelles seront remplacées. Exportez d'abord une sauvegarde.`,`Import ${localUsers.length} account(s) and local data to Supabase? Current cloud data will be replaced. Export a backup first.`))) return;
+  const idMap = {};
+  const failures = [];
+  for(const lu of localUsers){
+    const phoneDigits = String(lu.phone||"").replace(/[^0-9]/g,"");
+    const email = String(lu.email||"").trim().toLowerCase() || (phoneDigits+"@phone.safelgroupage.com");
+    let authId = null;
+    if(me.email && email === String(me.email).toLowerCase()) authId = me.id;
+    if(!authId){
+      const pass = lu.password || "";
+      if(!pass){ failures.push(lu.name+" ("+tr("mot de passe absent","missing password")+")"); continue; }
+      try{
+        const tr2 = await fetch(CLOUD_URL+"/auth/v1/token?grant_type=password",{method:"POST",headers:{apikey:CLOUD_ANON_KEY,"Content-Type":"application/json"},body:JSON.stringify({email,password:pass})});
+        const tj = await tr2.json().catch(()=>({}));
+        if(tr2.ok && tj.user && tj.user.id) authId = tj.user.id;
+        if(!authId){
+          const r = await fetch(CLOUD_URL+"/auth/v1/signup",{method:"POST",headers:{apikey:CLOUD_ANON_KEY,"Content-Type":"application/json"},body:JSON.stringify({email,password:pass,data:{name:lu.name,phone:lu.phone||"",lang:lu.lang||"fr"}})});
+          const j = await r.json().catch(()=>({}));
+          if(r.ok && j.user && j.user.id) authId = j.user.id;
+        }
+      }catch(e){}
+    }
+    if(authId) idMap[lu.id] = authId;
+    else failures.push(lu.name+" ("+email+")");
+  }
+  if(failures.length){
+    toast(tr("Import interrompu. Comptes non migrés : ","Import stopped. Unmigrated accounts: ")+failures.join(", "), "error");
+    return;
+  }
+  const data = JSON.parse(JSON.stringify(local));
+  const mapId = id => idMap[id] || id;
+  data.users = (data.users||[]).map(u=>{
+    const email = String(u.email||"").trim().toLowerCase();
+    const phoneDigits = String(u.phone||"").replace(/[^0-9]/g,"");
+    const authEmail = email || (phoneDigits+"@phone.safelgroupage.com");
+    const isSynthetic = authEmail.endsWith("@phone.safelgroupage.com");
+    return {...u, id:mapId(u.id), email:isSynthetic?"":(u.email||""), password:undefined, lang:u.lang||"fr"};
+  });
+  data.orders = (data.orders||[]).map(o=>({...o,clientId:mapId(o.clientId)}));
+  data.arrivals = (data.arrivals||[]).map(a=>({...a,allocations:(a.allocations||[]).map(al=>({...al,clientId:mapId(al.clientId)}))}));
+  data.taxPayments = (data.taxPayments||[]).map(t=>({...t,clientId:mapId(t.clientId)}));
+  data.pickups = (data.pickups||[]).map(p=>({...p,clientId:mapId(p.clientId)}));
+  data.waMessages = (data.waMessages||[]).map(w=>({...w,clientId:mapId(w.clientId)}));
+  data.notifications = (data.notifications||[]).map(n=>({...n,userId:mapId(n.userId)}));
+  data.logs = (data.logs||[]).map(l=>({...l,userId:mapId(l.userId)}));
+  if(!data.users.some(u=>u.id===me.id)) data.users.push({...me,password:undefined,role:me.role});
+  data.migrations = {...(data.migrations||{}),legacyV1:true,cloud:true,cloudImportedAt:nowISO(),legacyImportMode:"manual"};
+  delete data._cloudVersion; delete data._cloudRole; delete data._cloudUid;
+  const {data:version,error} = await sbc.rpc("admin_import_data",{p_data:data});
+  if(error){ toast(tr("Import cloud impossible : ","Cloud import failed: ")+String(error.message||""), "error"); return; }
+  await refreshCloudData();
+  render();
+  toast(tr("Base locale importée dans Supabase.","Local database imported into Supabase."));
 }
 function importLegacyNow(){
   if(cloudEnabled) return toast(tr("Import local désactivé en mode cloud. Utilisez l'import via Supabase.","Local import is disabled in cloud mode. Use the Supabase import."), "info");
