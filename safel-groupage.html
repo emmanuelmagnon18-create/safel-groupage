@@ -629,6 +629,7 @@ let cart = [];
 let legacyImportNotice = null;
 let productPhotoDraft = [];
 let productVariantDraft = [];
+let adminOrderDraft = {items:[]};
 let pvDraft = {productId:null, lines:[]};
 
 function seedDB(){
@@ -2300,7 +2301,7 @@ function viewDashboard(){
   const margin = ca-cost;
   const received = sum(db.payments.filter(p=>{ const o=db.orders.find(x=>x.id===p.orderId); return o && (!cid || o.cycleId===cid); }),p=>p.amount);
   const outstanding = sum(active,o=>orderBalance(o));
-  const clients = db.users.filter(u=>u.role==="client" && (!cid || orders.some(o=>o.clientId===u.id))).length;
+  const clients = db.users.filter(u=>u.role==="client" && orders.some(o=>o.clientId===u.id)).length;
   const unpaid = active.filter(o=>payStatusKey(o)==="unpaid").length;
   const partial = active.filter(o=>payStatusKey(o)==="partial").length;
   const paid = active.filter(o=>payStatusKey(o)==="paid").length;
@@ -2319,7 +2320,7 @@ function viewDashboard(){
   $("#app").innerHTML = shell("admin/dashboard", `
     ${pageHead(t("Tableau de bord"),tr("Vue d'ensemble de l'activité SAFEL GROUPAGE.","SAFEL GROUPAGE activity overview."),`<select class="input" style="max-width:240px" onchange="ui.dashCycle=this.value;render()"><option value="all" ${ui.dashCycle==="all"?"selected":""}>${t("Tous les cycles")}</option>${cycles.map(c=>`<option value="${c.id}" ${ui.dashCycle===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select><a class="btn btn-red" href="#/admin/orders">🧾 ${t("Commandes")}</a>`)}
     <div class="kpi-grid">
-      <div class="kpi"><div class="k-label">👥 ${t("Clients")}</div><div class="k-value">${clients}</div><div class="k-sub">${tr("comptes clients","client accounts")}</div></div>
+      <div class="kpi"><div class="k-label">👥 ${t("Clients")}</div><div class="k-value">${clients}</div><div class="k-sub">${tr("clients ayant commandé","clients with orders")}</div></div>
       <div class="kpi blue"><div class="k-label">🧾 ${t("Commandes")}</div><div class="k-value">${active.length}</div><div class="k-sub">${unpaid} ${t("Non payé")} · ${partial} ${t("Partiellement payé")} · ${paid} ${t("Payé")}</div></div>
       <div class="kpi${canSeeCosts()?"":" blue"}"><div class="k-label">📈 ${t("Chiffre d'affaires")}</div><div class="k-value">${money(ca)}</div><div class="k-sub">${tr("commandes entièrement payées","fully paid orders")}</div></div>
       <div class="kpi green"><div class="k-label">💵 ${t("Encaissé")}</div><div class="k-value">${money(received)}</div><div class="k-sub">${tr("tous paiements enregistrés","all recorded payments")}</div></div>
@@ -2709,7 +2710,7 @@ function openClientDetail(id){
     <div class="flex between center wrap gap-2 mb-2"><div><div class="muted small">${esc(u.email||"—")} · ${esc(u.phone||"—")}</div><h2 style="font-size:20px;margin-top:2px">${money(s.paid)}</h2><div class="small muted">${tr("Total encaissé","Total collected")}</div></div><div style="text-align:right"><div>${badge(tr("Solde","Balance")+" "+money(s.balance),"red")}</div><div class="mt-1">${badge(tr("Taxes","Taxes")+" "+money(s.taxDue),"amber")}</div></div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>${t("Commande")}</th><th>${t("Date")}</th><th class="t-right">${t("Montant")}</th><th>${t("Statut")}</th><th></th></tr></thead><tbody>${orders.length?orders.map(o=>`<tr><td><b>${esc(o.ref)}</b></td><td class="small">${fmtDate(o.createdAt)}</td><td class="t-right">${money(o.total)}</td><td>${isCancelled(o)?badge(t("Annulée"),"gray"):payStatusBadge(o)}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="closeModal();openAdminOrder('${o.id}')">${t("Gérer")}</button></td></tr>`).join(""):`<tr><td colspan="5" class="muted small">${tr("Aucune commande.","No order.")}</td></tr>`}</tbody></table></div>
     ${taxDocs.length?`<div class="section-title">🧮 ${t("Mes taxes")}</div><div class="table-wrap"><table class="data"><thead><tr><th>${t("Arrivage")}</th><th class="t-right">${t("Total")}</th><th>${t("Statut")}</th><th></th></tr></thead><tbody>${taxDocs.map(d=>`<tr><td>${esc(d.arrival.ref)}<br><small class="muted">${fmtDate(d.arrival.arrivalDate)}</small></td><td class="t-right">${money(d.total)}</td><td>${badge(t(PAY_LABEL[d.status]),PAY_TONE[d.status])}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="printTaxForClient('${d.arrival.id}','${u.id}')">📄</button></td></tr>`).join("")}</tbody></table></div>`:""}
-    <div class="doc-actions mt-2"><button class="btn btn-outline" onclick="openUserForm('${u.id}')">✏️ ${tr("Modifier le compte","Edit account")}</button>${cloudEnabled&&u.email?`<button class="btn btn-outline" onclick="sendAdminReset('${esc(u.email)}')">🔑 ${tr("Envoyer un lien de réinitialisation","Send reset link")}</button>`:""}<a class="btn btn-outline" href="https://wa.me/${String(u.phone||"").replace(/[^\d]/g,"")}" target="_blank" rel="noopener">💬 WhatsApp</a></div>`,
+    <div class="doc-actions mt-2"><button class="btn btn-outline" onclick="openUserForm('${u.id}')">✏️ ${tr("Modifier le compte","Edit account")}</button><button class="btn btn-outline" onclick="openResetPasswordModal('${u.id}')">🔑 ${tr("Modifier le mot de passe","Change password")}</button>${cloudEnabled&&u.email?`<button class="btn btn-outline" onclick="sendAdminReset('${esc(u.email)}')">📧 ${tr("Envoyer un lien de réinitialisation","Send reset link")}</button>`:""}<button class="btn btn-ghost" style="color:#b91c1c" onclick="deleteUser('${u.id}')">🗑 ${tr("Supprimer le client","Delete client")}</button><a class="btn btn-outline" href="https://wa.me/${String(u.phone||"").replace(/[^\d]/g,"")}" target="_blank" rel="noopener">💬 WhatsApp</a></div>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "wide");
 }
 function exportClientsCSV(){
@@ -2741,7 +2742,7 @@ function filteredAdminOrders(){
 function viewAdminOrders(){
   if(ui.orderCycle!=="all" && !db.cycles.some(c=>c.id===ui.orderCycle)) ui.orderCycle = "all";
   $("#app").innerHTML = shell("admin/orders", `
-    ${pageHead(t("Commandes"),tr("Suivez les commandes, les paiements et les taxes à l'arrivée.","Track orders, payments and arrival taxes."),`<a class="btn btn-outline" href="#/admin/orders-cycle">📑 ${t("Commandes par cycle")}</a>`)}
+    ${pageHead(t("Commandes"),tr("Suivez les commandes, les paiements et les taxes à l'arrivée.","Track orders, payments and arrival taxes."),`<button class="btn btn-red" onclick="openAdminOrderForm()">＋ ${tr("Nouvelle commande","New order")}</button><a class="btn btn-outline" href="#/admin/orders-cycle">📑 ${t("Commandes par cycle")}</a>`)}
     <div class="toolbar">
       <select class="input" style="max-width:230px" onchange="ui.orderCycle=this.value;renderOrdersTable()"><option value="all" ${ui.orderCycle==="all"?"selected":""}>${t("Tous les cycles")}</option>${db.cycles.map(c=>`<option value="${c.id}" ${ui.orderCycle===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
       <select class="input" style="max-width:200px" onchange="ui.orderPayStatus=this.value;renderOrdersTable()"><option value="all" ${ui.orderPayStatus==="all"?"selected":""}>${t("Tous les statuts")}</option><option value="unpaid" ${ui.orderPayStatus==="unpaid"?"selected":""}>${t("Non payé")}</option><option value="partial" ${ui.orderPayStatus==="partial"?"selected":""}>${t("Partiellement payé")}</option><option value="paid" ${ui.orderPayStatus==="paid"?"selected":""}>${t("Payé")}</option></select>
@@ -2769,6 +2770,121 @@ function ordersTableHTML(){
 function renderOrdersTable(){
   const el = $("#orders-table"); if(el) el.innerHTML = ordersTableHTML();
   const c = $("#orders-count"); if(c) c.textContent = filteredAdminOrders().length+" "+tr("commande(s)","order(s)");
+}
+function adminOrderProductOptionsHTML(cycleId){
+  const products = db.products.filter(p=>p.cycleId===cycleId && !p.hidden).sort((a,b)=>a.name.localeCompare(b.name));
+  if(!products.length) return `<option value="">${tr("Aucun produit dans ce cycle","No product in this cycle")}</option>`;
+  return products.map(p=>`<option value="${p.id}">${esc(p.name)} — ${money(p.priceClient)}</option>`).join("");
+}
+function adminOrderVariantHTML(productId){
+  const p = productById(productId);
+  if(!p) return "";
+  const groups = p.variantGroups||[];
+  if(!groups.length) return `<p class="small muted">${tr("Aucune variante. Indiquez simplement la quantité.","No variant. Just enter the quantity.")}</p>`;
+  return `<div class="field-row">${groups.map((g,i)=>`<div class="field"><label>${esc(g.name)}</label><select class="input" data-ao-group="${esc(g.name)}">${g.values.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join("")}</select></div>`).join("")}</div>`;
+}
+function adminOrderClientChanged(value){
+  const box = $("#ao-new-client"); if(box) box.style.display = value ? "none" : "grid";
+}
+function adminOrderCycleChanged(cycleId){
+  adminOrderDraft.cycleId = cycleId;
+  adminOrderDraft.items = [];
+  const prod = $("#ao-product"); if(prod){ prod.innerHTML = adminOrderProductOptionsHTML(cycleId); prod.value = (prod.options[0]||{}).value||""; }
+  const vars = $("#ao-variants"); if(vars) vars.innerHTML = adminOrderVariantHTML((prod||{}).value||"");
+  renderAdminOrderLines();
+}
+function adminOrderProductChanged(productId){
+  const vars = $("#ao-variants"); if(vars) vars.innerHTML = adminOrderVariantHTML(productId);
+}
+function adminOrderAddLine(){
+  const pid = ($("#ao-product")||{}).value;
+  const p = productById(pid);
+  if(!p) return toast(tr("Choisissez un produit.","Choose a product."), "error");
+  if(!p.available) return toast(tr("Produit indisponible.","Product unavailable."), "error");
+  const qty = Math.max(1, Math.min(99, parseInt(($("#ao-qty")||{}).value,10)||1));
+  const selections = {};
+  $$("#ao-variants select[data-ao-group]").forEach(sel=>{ selections[sel.dataset.aoGroup] = sel.value; });
+  const key = p.id+"|"+JSON.stringify(selections);
+  const existing = adminOrderDraft.items.find(it=>it.key===key);
+  if(existing) existing.qty = Math.min(99, existing.qty+qty);
+  else adminOrderDraft.items.push({key,productId:p.id,name:p.name,selections,qty,variant:variantLabelFromSelections(selections),priceClient:p.priceClient});
+  renderAdminOrderLines();
+  const q = $("#ao-qty"); if(q) q.value = 1;
+}
+function adminOrderLinesHTML(){
+  const lines = adminOrderDraft.items;
+  if(!lines.length) return `<p class="small muted" style="padding:10px 0">${tr("Aucune ligne ajoutée.","No line added yet.")}</p>`;
+  return `<div class="table-wrap"><table class="data"><thead><tr><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix client")}</th><th class="t-right">${t("Sous-total")}</th><th></th></tr></thead><tbody>${lines.map((it,i)=>`<tr><td><b>${esc(it.name)}</b><br><small class="muted">${esc(it.variant||"—")}</small></td><td class="t-center"><input class="input" type="number" min="1" max="99" value="${it.qty}" style="width:74px" onchange="adminOrderLineQty(${i},this.value)"></td><td class="t-right">${money(it.priceClient)}</td><td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td><td class="t-right"><button type="button" class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="adminOrderRemoveLine(${i})">✕</button></td></tr>`).join("")}</tbody></table></div>`;
+}
+function renderAdminOrderLines(){
+  const el = $("#ao-lines"); if(el) el.innerHTML = adminOrderLinesHTML();
+  const total = sum(adminOrderDraft.items,it=>it.priceClient*it.qty);
+  const tEl = $("#ao-total"); if(tEl) tEl.textContent = money(total);
+}
+function adminOrderLineQty(i,value){
+  const it = adminOrderDraft.items[i]; if(!it) return;
+  it.qty = Math.max(1, Math.min(99, parseInt(value,10)||1));
+  renderAdminOrderLines();
+}
+function adminOrderRemoveLine(i){
+  adminOrderDraft.items.splice(i,1); renderAdminOrderLines();
+}
+function openAdminOrderForm(){
+  const openCycles = db.cycles.filter(c=>c.status==="open" && !c.archived);
+  if(!openCycles.length) return toast(tr("Créez et ouvrez un cycle avant de saisir une commande.","Create and open a cycle before entering an order."), "error");
+  const clients = db.users.filter(u=>u.role==="client").sort((a,b)=>a.name.localeCompare(b.name));
+  adminOrderDraft = {cycleId:openCycles[0].id, items:[]};
+  const firstProduct = db.products.find(p=>p.cycleId===openCycles[0].id && !p.hidden);
+  openModal(tr("Nouvelle commande","New order"), `
+    <form id="admin-order-form" onsubmit="return saveAdminOrder(event)">
+      <div class="field"><label>${t("Client")}</label><select class="input" name="clientId" onchange="adminOrderClientChanged(this.value)"><option value="">＋ ${tr("Nouveau client sans compte","New client without account")}</option>${clients.map(u=>`<option value="${u.id}">${esc(u.name)} — ${esc(u.phone||u.email||"")}</option>`).join("")}</select></div>
+      <div class="field-row" id="ao-new-client" style="display:grid"><div class="field"><label>${t("Nom complet")}</label><input class="input" name="clientName" placeholder="${tr("Nom du client","Client name")}"></div><div class="field"><label>${t("Téléphone")}</label><input class="input" name="clientPhone" placeholder="+228…"></div></div>
+      <div class="field"><label>${t("Cycle")}</label><select class="input" id="ao-cycle" onchange="adminOrderCycleChanged(this.value)">${openCycles.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join("")}</select></div>
+      <div class="order-box">
+        <h4>🛍️ ${tr("Ajouter un produit","Add a product")}</h4>
+        <div class="field-row"><div class="field"><label>${t("Produit")}</label><select class="input" id="ao-product" onchange="adminOrderProductChanged(this.value)">${adminOrderProductOptionsHTML(openCycles[0].id)}</select></div><div class="field"><label>${t("Quantité")}</label><input class="input" id="ao-qty" type="number" min="1" max="99" value="1"></div></div>
+        <div id="ao-variants">${adminOrderVariantHTML(firstProduct?firstProduct.id:"")}</div>
+        <button type="button" class="btn btn-sm btn-outline" onclick="adminOrderAddLine()">＋ ${tr("Ajouter la ligne","Add line")}</button>
+      </div>
+      <div class="section-title">${tr("Lignes de la commande","Order lines")}</div>
+      <div id="ao-lines">${adminOrderLinesHTML()}</div>
+      <div class="cart-total"><span>${t("Total")}</span><span class="amount" id="ao-total">${money(sum(adminOrderDraft.items,it=>it.priceClient*it.qty))}</span></div>
+      <p class="help">${tr("La commande sera créée au nom du client avec les prix actuels du catalogue. Le client n'a pas besoin de disposer d'un compte pour être enregistré.","The order will be created in the client's name with current catalog prices. The client does not need an account to be recorded.")}</p>
+    </form>`,
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" onclick="document.getElementById('admin-order-form').requestSubmit()">${tr("Créer la commande","Create order")}</button>`, null, "wide");
+}
+async function saveAdminOrder(e){
+  e.preventDefault();
+  const f=e.target;
+  if(!adminOrderDraft.items.length) return toast(tr("Ajoutez au moins un produit.","Add at least one product."), "error");
+  const clientId = f.clientId.value || null;
+  const cName = f.clientName.value.trim(), cPhone = f.clientPhone.value.trim();
+  if(!clientId && (!cName || !cPhone)) return toast(tr("Nom et téléphone du nouveau client requis.","New client name and phone required."), "error");
+  if(cloudEnabled && sbc){
+    const {data,error}=await sbc.rpc("admin_create_order",{p_client_id:clientId,p_client_name:cName||null,p_client_phone:cPhone||null,p_items:adminOrderDraft.items.map(it=>({productId:it.productId,qty:it.qty,selections:it.selections}))});
+    if(error){
+      const msg=String(error.message||"");
+      toast(msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):tr("Création impossible : ","Creation failed: ")+msg, "error");
+      return false;
+    }
+    closeModal();
+    await refreshCloudData();
+    render();
+    toast(tr("Commande créée : ","Order created: ")+data.ref);
+    return false;
+  }
+  // Mode local de secours
+  let cid = clientId;
+  if(!cid){
+    const u={id:uid("usr"),name:cName,email:"",phone:cPhone,password:"",role:"client",lang:"fr",noLogin:true,createdAt:nowISO()};
+    db.users.push(u); cid=u.id;
+  }
+  const cycleId=adminOrderDraft.cycleId;
+  const order={id:uid("ord"),ref:nextOrderRef(),clientId:cid,cycleId,clientName:cName||clientName(cid),clientPhone:cPhone||"",items:adminOrderDraft.items.map(it=>({productId:it.productId,name:it.name,selections:{...it.selections},variant:it.variant,qty:it.qty,priceClient:it.priceClient,priceChina:(productById(it.productId)||{}).priceChina||0,emoji:(productById(it.productId)||{}).emoji||"📦"})),total:sum(adminOrderDraft.items,it=>it.priceClient*it.qty),cancelled:false,createdAt:nowISO()};
+  db.orders.unshift(order);
+  logAction(tr("Commande créée par l'administration","Order created by admin")+" : "+order.ref);
+  saveDB(); closeModal(); render(); toast(tr("Commande créée : ","Order created: ")+order.ref);
+  return false;
 }
 function openAdminOrder(id){
   const o = db.orders.find(x=>x.id===id); if(!o) return;
@@ -3374,7 +3490,7 @@ function viewUsers(){
   const users = [...db.users].sort((a,b)=>{ if(a.role==="client"&&b.role!=="client") return 1; if(a.role!=="client"&&b.role==="client") return -1; return a.name.localeCompare(b.name); });
   const rows = users.map(u=>{
     const nb = db.orders.filter(o=>o.clientId===u.id).length;
-    return `<tr><td><div class="thumb-text"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><small>${esc(u.email||"—")} · ${esc(u.phone||"—")}</small></div></div></td><td>${badge(t(ROLES[u.role]||u.role),u.role==="client"?"gray":u.role==="superadmin"?"red":"navy")}</td><td class="small">${esc(fmtDate(u.createdAt))}</td><td class="t-center">${u.role==="client"?nb:"—"}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="openUserForm('${u.id}')">✏️</button></td></tr>`;
+    return `<tr><td><div class="thumb-text"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><small>${esc(u.email||"—")} · ${esc(u.phone||"—")}</small></div></div></td><td>${badge(t(ROLES[u.role]||u.role),u.role==="client"?"gray":u.role==="superadmin"?"red":"navy")}</td><td class="small">${esc(fmtDate(u.createdAt))}</td><td class="t-center">${u.role==="client"?nb:"—"}</td><td class="t-right nowrap"><button class="btn btn-sm btn-outline" onclick="openUserForm('${u.id}')">✏️</button>${u.id!==me.id?`<button class="btn btn-sm btn-ghost" onclick="openResetPasswordModal('${u.id}')" title="${tr("Modifier le mot de passe","Change password")}">🔑</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteUser('${u.id}')" title="${tr("Supprimer","Delete")}">🗑</button>`:""}</td></tr>`;
   }).join("");
   const editableRoles = ["admin","comptable","agent","entrepot"];
   const permRows = ADMIN_PAGES.filter(p=>p.route!=="admin/users").map(p=>`<tr><td><b>${esc(t(p.label))}</b><br><small class="muted">${esc(p.route)}</small></td>${editableRoles.map(r=>`<td class="t-center"><input type="checkbox" class="perm-check" data-role="${r}" data-route="${p.route}" ${(db.settings.permissions[r]||[]).includes(p.route)?"checked":""} ${me.role!=="superadmin"?"disabled":""}></td>`).join("")}</tr>`).join("");
@@ -3448,9 +3564,68 @@ function saveUser(e, id){
   return false;
 }
 
-/* =========================================================
-   ADMIN — HISTORIQUE
-   ========================================================= */
+async function deleteUser(id){
+  const me = currentUser();
+  const target = db.users.find(u=>u.id===id);
+  if(!me || !target) return;
+  if(target.id===me.id) return toast(tr("Vous ne pouvez pas supprimer votre propre compte.","You cannot delete your own account."), "error");
+  if(target.role==="superadmin" && db.users.filter(u=>u.role==="superadmin").length<=1) return toast(tr("Impossible de supprimer le dernier super administrateur.","Cannot delete the last super administrator."), "error");
+  if(target.role==="client" && db.orders.some(o=>o.clientId===id)) return toast(tr("Suppression impossible : ce client a des commandes. Conservez son compte pour l'historique.","Cannot delete: this client has orders. Keep the account for history."), "error");
+  if(!confirm(tr(`Supprimer définitivement le compte de ${target.name} ?`,`Permanently delete ${target.name}'s account?`))) return;
+  if(cloudEnabled && sbc){
+    const {error} = await sbc.rpc("admin_delete_user",{p_user_id:id});
+    if(error){
+      const msg=String(error.message||"");
+      const txt = msg.includes("CANNOT_DELETE_SELF")?tr("Vous ne pouvez pas supprimer votre propre compte.","You cannot delete your own account."):msg.includes("LAST_SUPERADMIN")?tr("Impossible de supprimer le dernier super administrateur.","Cannot delete the last super administrator."):msg.includes("USER_HAS_ORDERS")?tr("Ce client a des commandes : suppression impossible.","This client has orders: cannot delete."):msg.includes("ADMIN_CANNOT_DELETE_INTERNAL")?tr("Seul un super administrateur peut supprimer un compte interne.","Only a super administrator can delete an internal account."):tr("Suppression impossible : ","Delete failed: ")+msg;
+      toast(txt, "error"); return;
+    }
+    localStorage.removeItem(LS_CART+id);
+    await refreshCloudData();
+    render();
+    toast(tr("Compte supprimé.","Account deleted."), "info");
+    return;
+  }
+  db.users = db.users.filter(u=>u.id!==id);
+  db.notifications = db.notifications.filter(n=>n.userId!==id);
+  localStorage.removeItem(LS_CART+id);
+  logAction(tr("Utilisateur supprimé","User deleted")+" : "+target.name);
+  saveDB(); render();
+  toast(tr("Compte supprimé.","Account deleted."), "info");
+}
+
+function openResetPasswordModal(userId){
+  const target = db.users.find(u=>u.id===userId); if(!target) return;
+  openModal(tr("Modifier le mot de passe","Change password")+" — "+esc(target.name), `
+    <form id="reset-pw-form" onsubmit="return saveUserPassword(event,'${target.id}')">
+      <div class="field"><label>${tr("Nouveau mot de passe","New password")}</label><input class="input" type="password" name="password" minlength="6" required></div>
+      <div class="field"><label>${t("Confirmation")}</label><input class="input" type="password" name="confirm" minlength="6" required></div>
+      <p class="help">${tr("Le client pourra se connecter avec ce nouveau mot de passe.","The client can log in with this new password.")}</p>
+      <button class="btn btn-red btn-block" type="submit">${tr("Enregistrer le mot de passe","Save password")}</button>
+    </form>`,
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button>`, null, "narrow");
+}
+async function saveUserPassword(e,id){
+  e.preventDefault();
+  const target = db.users.find(u=>u.id===id); if(!target) return false;
+  const f=e.target;
+  if(f.password.value.length<6) return toast(tr("6 caractères minimum.","6 characters minimum."), "error");
+  if(f.password.value!==f.confirm.value) return toast(tr("La confirmation ne correspond pas.","Confirmation does not match."), "error");
+  if(cloudEnabled && sbc){
+    const {error}=await sbc.rpc("admin_reset_password",{p_user_id:id,p_password:f.password.value});
+    if(error){
+      const msg=String(error.message||"");
+      toast(msg.includes("NO_AUTH_ACCOUNT")?tr("Ce client n'a pas de compte de connexion.","This client has no login account."):msg.includes("ADMIN_CANNOT_RESET_INTERNAL")?tr("Seul un super administrateur peut modifier un mot de passe interne.","Only a super administrator can change an internal password."):tr("Modification impossible : ","Change failed: ")+msg, "error");
+      return false;
+    }
+  }else{
+    target.password = f.password.value;
+    saveDB();
+  }
+  closeModal();
+  toast(tr("Mot de passe modifié.","Password changed."));
+  return false;
+}
+
 function viewHistory(){
   const q = (ui.historySearch||"").trim().toLowerCase();
   let logs = db.logs.slice();
