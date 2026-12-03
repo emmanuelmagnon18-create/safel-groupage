@@ -1322,7 +1322,7 @@ function viewProductPage(id){
   const cycle = db.cycles.find(c=>c.id===p.cycleId);
   ensurePv(p);
   const photos = productPhotos(p);
-  const readOnly = !cycle || cycle.status !== "open" || !p.available;
+  const readOnly = !cycle || cycle.archived || cycle.status !== "open" || !p.available;
   $("#app").innerHTML = shell("catalogue", `
     <div class="flex between center wrap gap-1 mb-2">
       <button class="btn btn-ghost" onclick="history.length>1?history.back():location.hash='#/catalogue'">← ${t("Retour")}</button>
@@ -1371,7 +1371,7 @@ function pvBoxHTML(p, readOnly){
 function pvRenderBox(){
   const p = productById(pvDraft.productId); if(!p) return;
   const cycle = db.cycles.find(c=>c.id===p.cycleId);
-  const box = $("#pv-box"); if(box) box.innerHTML = pvBoxHTML(p, !cycle || cycle.status!=="open" || !p.available);
+  const box = $("#pv-box"); if(box) box.innerHTML = pvBoxHTML(p, !cycle || cycle.archived || cycle.status!=="open" || !p.available);
 }
 function pvSetPhoto(btn){
   const main = $("#pv-main"); if(!main) return;
@@ -1390,7 +1390,7 @@ function pvUpdateTotal(){
 function pvAddToCart(){
   const p = productById(pvDraft.productId); if(!p) return;
   const cycle = db.cycles.find(c=>c.id===p.cycleId);
-  if(!cycle || cycle.status!=="open") return toast(tr("Ce cycle est fermé.","This cycle is closed."), "error");
+  if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Ce cycle est fermé.","This cycle is closed."), "error");
   if(!p.available) return toast(tr("Produit indisponible.","Product unavailable."), "error");
   const cartCycle = cart.length ? (productById(cart[0].productId)||{}).cycleId : null;
   if(cartCycle && cartCycle!==p.cycleId){
@@ -1413,7 +1413,7 @@ function viewCartPage(){
   const items = cartDetailed();
   const u = currentUser();
   const cycle = items.length ? db.cycles.find(c=>c.id===items[0].product.cycleId) : null;
-  const canOrder = cycle && cycle.status==="open";
+  const canOrder = cycle && !cycle.archived && cycle.status==="open";
   const rows = items.map((it,i)=>`
     <div class="cart-row">
       <div class="ci">${mediaHTML(it.product)}</div>
@@ -1444,7 +1444,7 @@ function openCheckout(){
   if(!items.length) return toast(tr("Votre panier est vide.","Your cart is empty."), "error");
   const u = currentUser();
   const cycle = db.cycles.find(c=>c.id===items[0].product.cycleId);
-  if(!cycle || cycle.status!=="open") return toast(tr("Aucun cycle ouvert : commande impossible.","No open cycle: cannot order."), "error");
+  if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Aucun cycle ouvert : commande impossible.","No open cycle: cannot order."), "error");
   for(const it of items){
     if(!it.product.available || it.product.hidden) return toast(`${it.product.name} ${tr("n'est plus disponible.","is no longer available.")}`, "error");
     if(it.product.cycleId !== cycle.id) return toast(tr("Les produits du panier appartiennent à plusieurs cycles.","Cart products belong to different cycles."), "error");
@@ -1479,7 +1479,7 @@ function placeOrder(e){
   const items = cartDetailed();
   if(!items.length) return toast(tr("Panier vide.","Cart empty."), "error");
   const cycle = db.cycles.find(c=>c.id===items[0].product.cycleId);
-  if(!cycle || cycle.status!=="open") return toast(tr("Le cycle est fermé.","The cycle is closed."), "error");
+  if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Le cycle est fermé.","The cycle is closed."), "error");
   for(const it of items){
     if(!it.product.available || it.product.hidden) return toast(`${it.product.name} ${tr("n'est plus disponible.","is no longer available.")}`, "error");
     if(it.product.cycleId !== cycle.id) return toast(tr("Produit d'un autre cycle dans le panier.","A product from another cycle is in the cart."), "error");
@@ -2813,7 +2813,7 @@ function printRecap(){
   const {rows,cols} = recapExportData();
   const cycle = db.cycles.find(c=>c.id===ui.recapCycle);
   const totalQty=sum(rows,r=>r.qty), revenue=sum(rows,r=>r.revenue), cost=sum(rows,r=>r.cost), margin=revenue-cost;
-  const table = rows.length ? `<table class="doc-table"><thead><tr><th>${t("Produit")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix Chine (interne)")}</th><th class="r">${t("Prix client")}</th><th class="r">${t("Chiffre d'affaires")}</th><th class="r">${t("Coût")}</th><th class="r">${t("Marge")}</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td class="r">${r.qty}</td><td class="r">${money(r.priceChina)}</td><td class="r">${money(r.priceClient)}</td><td class="r">${money(r.revenue)}</td><td class="r">${money(r.cost)}</td><td class="r">${money(r.margin)}</td>${cols.map(c=>`<td>${esc(c.values[r.productId]||"")}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p>${tr("Aucune vente éligible sur ce cycle.","No eligible sale in this cycle.")}</p>`;
+  const table = rows.length ? `<table class="doc-table"><thead><tr><th>${t("Produit")}</th><th>${t("Description")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix Chine (interne)")}</th><th class="r">${t("Prix client")}</th><th class="r">${t("Chiffre d'affaires")}</th><th class="r">${t("Coût")}</th><th class="r">${t("Marge")}</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.description||"—")}</td><td class="r">${r.qty}</td><td class="r">${money(r.priceChina)}</td><td class="r">${money(r.priceClient)}</td><td class="r">${money(r.revenue)}</td><td class="r">${money(r.cost)}</td><td class="r">${money(r.margin)}</td>${cols.map(c=>`<td>${esc(c.values[r.productId]||"")}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p>${tr("Aucune vente éligible sur ce cycle.","No eligible sale in this cycle.")}</p>`;
   printDoc(t("Récapitulatif financier"), `
     <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle?cycle.name:"—")}</div><div><b>${tr("Période","Period")} :</b> ${esc(cycle?fmtDate(cycle.start)+" → "+fmtDate(cycle.end):"—")}</div><div><b>${t("Quantité totale")} :</b> ${totalQty}</div><div><b>${t("Chiffre d'affaires")} :</b> ${money(revenue)}</div><div><b>${t("Coût")} :</b> ${money(cost)}</div><div><b>${t("Marge")} :</b> ${money(margin)}</div></div>${table}
     <p class="doc-note">${tr("Document interne SAFEL GROUPAGE. Seules les commandes entièrement payées, non annulées et non intégralement remboursées sont incluses dans les ventes, coûts et marges. Les prix Chine et les marges ne doivent jamais être diffusés aux clients.","SAFEL GROUPAGE internal document. Only fully paid, non-cancelled and non-fully-refunded orders are included in sales, costs and margins. China prices and margins must never be shared with clients.")}</p>`);
