@@ -418,16 +418,27 @@ table.data tbody tr:hover{background:#fbfcff}
 <div id="modal-root"></div>
 <div id="toast-root"></div>
 <div id="print-area"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 "use strict";
 
 /* =========================================================
-   SAFEL GROUPAGE — V4 (Décembre 2026)
-   Application de gestion des achats groupés
-   Fichier autonome — données localStorage
+   SAFEL GROUPAGE — V4 Cloud (Supabase)
    ========================================================= */
 
-const LS_DB = "safel_groupage_db_v4";
+const CLOUD_URL = "https://gbqyxeixevcexgqwmcpc.supabase.co";
+const CLOUD_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImdicXl4ZWl4ZXZjZXhncXdtY3BjIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzMjMyOTksImV4cCI6MjExMTg5OTI5OX0.klwLhGR_QniJ2IUrFKTApM7D0TUfzB81qEpQFp30yW4";
+let sbc = null;
+let cloudEnabled = false;
+try{
+  if(window.supabase && window.supabase.createClient){
+    sbc = window.supabase.createClient(CLOUD_URL, CLOUD_ANON_KEY, {auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}});
+    cloudEnabled = true;
+  }
+}catch(e){ console.warn("Supabase indisponible", e); }
+
+const LS_DB = "safel_groupage_cloud_cache_v1";
+const LS_DB_LOCAL = "safel_groupage_db_v4";
 const LEGACY_DB_KEYS = ["safel_groupage_db_v1"];
 const LS_SESSION = "safel_groupage_session_v1";
 const LS_CART = "safel_groupage_cart_v4_";
@@ -986,9 +997,79 @@ function loadDB(){
   try{ localStorage.setItem(LS_DB, JSON.stringify(fresh)); }catch(e){}
   return fresh;
 }
+let cloudSaveInFlight = false, cloudSaveAgain = false, cloudSaveTimer = null;
 function saveDB(){
-  try{ localStorage.setItem(LS_DB, JSON.stringify(db)); return true; }
-  catch(e){ toast(tr("Sauvegarde impossible : stockage plein ou bloqué","Save failed: storage full or blocked"), "error"); return false; }
+  try{ localStorage.setItem(LS_DB, JSON.stringify(db)); }
+  catch(e){ toast(tr("Sauvegarde locale impossible : stockage plein ou bloqué","Local save failed: storage full or blocked"), "error"); return false; }
+  if(cloudEnabled && currentUser() && currentUser().role !== "client") scheduleCloudSave();
+  return true;
+}
+function scheduleCloudSave(){
+  if(!cloudEnabled) return;
+  if(cloudSaveTimer) clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(()=>{ cloudSaveTimer=null; cloudSaveAdmin(); }, 350);
+}
+function cloudPayload(){
+  const payload = JSON.parse(JSON.stringify(db));
+  delete payload._cloudVersion; delete payload._cloudRole; delete payload._cloudUid;
+  payload.users = (payload.users||[]).map(u=>{ const copy={...u}; delete copy.password; return copy; });
+  return payload;
+}
+async function cloudSaveAdmin(){
+  if(!cloudEnabled || !sbc) return;
+  const me = currentUser();
+  if(!me || me.role === "client") return;
+  if(cloudSaveInFlight){ cloudSaveAgain = true; return; }
+  cloudSaveInFlight = true;
+  try{
+    do{
+      cloudSaveAgain = false;
+      const base = Number(db._cloudVersion||0);
+      const {data,error} = await sbc.rpc("admin_save",{p_data:cloudPayload(),p_base_version:base});
+      if(error){
+        const msg = String(error.message||error.details||"");
+        if(msg.includes("VERSION_CONFLICT")){
+          toast(tr("Données modifiées par un autre utilisateur. Rechargement du cloud…","Data changed by another user. Reloading cloud…"), "info");
+          await refreshCloudData(); render();
+        }else{
+          toast(tr("Synchronisation cloud impossible : ","Cloud sync failed: ")+msg, "error");
+        }
+        break;
+      }
+      db._cloudVersion = Number(data)||base+1;
+      try{ localStorage.setItem(LS_DB, JSON.stringify(db)); }catch(e){}
+    }while(cloudSaveAgain);
+  }catch(e){
+    toast(tr("Connexion cloud indisponible.","Cloud connection unavailable."), "error");
+  }finally{
+    cloudSaveInFlight = false;
+  }
+}
+async function refreshCloudData(){
+  if(!cloudEnabled || !sbc) return false;
+  const {data,error} = await sbc.rpc("get_app_data");
+  if(error){
+    const msg = String(error.message||error.details||"");
+    if(msg.includes("PROFILE_MISSING")){
+      try{
+        const {data:{user}} = await sbc.auth.getUser();
+        const meta = (user && user.user_metadata) || {};
+        const email = (user && user.email) || "";
+        const rr = await sbc.rpc("register_profile",{p_name:meta.name||email.split("@")[0]||"Client",p_phone:meta.phone||"",p_email:email,p_lang:LANG});
+        if(!rr.error) return refreshCloudData();
+      }catch(e){}
+    }
+    toast(tr("Chargement cloud impossible : ","Cloud loading failed: ")+msg, "error");
+    return false;
+  }
+  db = migrate(data);
+  db._cloudVersion = Number(data._cloudVersion||0);
+  db._cloudRole = data._cloudRole || "";
+  db._cloudUid = data._cloudUid || "";
+  try{ localStorage.setItem(LS_DB, JSON.stringify(db)); }catch(e){}
+  const u = currentUser();
+  if(u && u.lang) LANG = u.lang;
+  return true;
 }
 db = loadDB();
 
@@ -1044,11 +1125,42 @@ function findByIdentifier(identifier){
     return stored===digits || (digits.length>=8 && stored.endsWith(digits)) || (stored.length>=8 && digits.endsWith(stored));
   });
 }
-function doLogin(e){
+function loginEmailFor(identifier){
+  const id = String(identifier||"").trim();
+  if(id.includes("@")) return id.toLowerCase();
+  const digits = id.replace(/[^\d]/g,"");
+  const local = db.users.find(u=>normPhone(u.phone).replace(/[^\d]/g,"")===digits || normPhone(u.phone).replace(/[^\d]/g,"").endsWith(digits));
+  if(local && local.email) return String(local.email).toLowerCase();
+  return digits+"@phone.safelgroupage.com";
+}
+async function doLogin(e){
   e.preventDefault();
   const f = e.target;
   const identifier = f.identifier.value.trim();
   const pass = f.password.value;
+  if(cloudEnabled){
+    const email = loginEmailFor(identifier);
+    const {data,error} = await sbc.auth.signInWithPassword({email,password:pass});
+    if(error || !data || !data.user){
+      toast(tr("Email/téléphone ou mot de passe incorrect.","Incorrect email/phone or password."), "error");
+      return false;
+    }
+    session = { userId:data.user.id };
+    const ok = await refreshCloudData();
+    if(!ok){
+      await sbc.auth.signOut();
+      session = null;
+      return false;
+    }
+    const u = currentUser();
+    if(u && u.lang){ LANG = u.lang; localStorage.setItem(LS_LANG,LANG); }
+    loadCart();
+    location.hash = "#/"+defaultRoute(u);
+    render();
+    toast(tr("Bienvenue, ","Welcome, ")+(u?u.name:"")+" !");
+    return false;
+  }
+  // Mode local (secours)
   const u = findByIdentifier(identifier);
   if(!u || u.password!==pass){ toast(tr("Email/téléphone ou mot de passe incorrect.","Incorrect email/phone or password."), "error"); return false; }
   session = { userId:u.id };
@@ -1062,19 +1174,45 @@ function doLogin(e){
   toast(tr("Bienvenue, ","Welcome, ")+u.name+" !");
   return false;
 }
-function doRegister(e){
+async function doRegister(e){
   e.preventDefault();
   const f = e.target;
-  const name = f.name.value.trim(), phone = f.phone.value.trim(), email = f.email.value.trim().toLowerCase();
+  const name = f.name.value.trim(), phone = f.phone.value.trim(), emailInput = f.email.value.trim().toLowerCase();
   const pass = f.password.value, pass2 = f.password2.value;
   if(name.length < 2) return toast(tr("Entrez votre nom complet.","Enter your full name."), "error");
   if(phone.replace(/[^\d]/g,"").length < 8) return toast(tr("Numéro de téléphone invalide.","Invalid phone number."), "error");
-  if(email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast(tr("Adresse email invalide.","Invalid email address."), "error");
-  if(db.users.some(u=>normPhone(u.phone)===normPhone(phone))) return toast(tr("Un compte existe déjà avec ce téléphone.","An account already exists with this phone."), "error");
-  if(email && db.users.some(u=>String(u.email||"").toLowerCase()===email)) return toast(tr("Un compte existe déjà avec cet email.","An account already exists with this email."), "error");
+  if(emailInput && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailInput)) return toast(tr("Adresse email invalide.","Invalid email address."), "error");
   if(pass.length < 4) return toast(tr("Le mot de passe doit contenir au moins 4 caractères.","Password must be at least 4 characters."), "error");
   if(pass !== pass2) return toast(tr("Les mots de passe ne correspondent pas.","Passwords do not match."), "error");
-  const u = {id:uid("usr"), name, email, phone, password:pass, role:"client", lang:LANG, createdAt:nowISO()};
+  if(cloudEnabled){
+    const email = emailInput || (phone.replace(/[^\d]/g,"")+"@phone.safelgroupage.com");
+    const {data,error} = await sbc.auth.signUp({email,password:pass,options:{data:{name,phone,lang:LANG}}});
+    if(error){
+      toast(tr("Inscription impossible : ","Sign-up failed: ")+String(error.message||""), "error");
+      return false;
+    }
+    if(!data.session){
+      toast(tr("Compte créé. Vérifiez votre email pour confirmer votre adresse, puis connectez-vous.","Account created. Check your email to confirm, then log in."), "info");
+      return false;
+    }
+    session = { userId:data.user.id };
+    const {error:profileError} = await sbc.rpc("register_profile",{p_name:name,p_phone:phone,p_email:emailInput,p_lang:LANG});
+    if(profileError){
+      toast(tr("Inscription impossible : ","Sign-up failed: ")+String(profileError.message||""), "error");
+      await sbc.auth.signOut(); session = null; return false;
+    }
+    const ok = await refreshCloudData();
+    if(!ok){ await sbc.auth.signOut(); session=null; return false; }
+    cart = []; saveCart();
+    location.hash = "#/home";
+    render();
+    toast(tr("Compte créé. Bienvenue ","Account created. Welcome ")+name+" !");
+    return false;
+  }
+  // Mode local (secours)
+  if(db.users.some(u=>normPhone(u.phone)===normPhone(phone))) return toast(tr("Un compte existe déjà avec ce téléphone.","An account already exists with this phone."), "error");
+  if(emailInput && db.users.some(u=>String(u.email||"").toLowerCase()===emailInput)) return toast(tr("Un compte existe déjà avec cet email.","An account already exists with this email."), "error");
+  const u = {id:uid("usr"), name, email:emailInput, phone, password:pass, role:"client", lang:LANG, createdAt:nowISO()};
   db.users.push(u);
   session = { userId:u.id };
   localStorage.setItem(LS_SESSION, JSON.stringify(session));
@@ -1086,17 +1224,30 @@ function doRegister(e){
   toast(tr("Compte créé. Bienvenue ","Account created. Welcome ")+name+" !");
   return false;
 }
-function logout(){
-  if(currentUser()){ logAction(tr("Déconnexion","Logout")); saveDB(); }
+async function logout(){
+  if(cloudEnabled && sbc){ try{ await sbc.auth.signOut(); }catch(e){} }
+  else if(currentUser()){ logAction(tr("Déconnexion","Logout")); saveDB(); }
   closeModal();
   session = null;
   localStorage.removeItem(LS_SESSION);
   cart = [];
+  ui.authTab = "login";
   document.body.style.overflow = "";
   location.hash = "";
   render();
 }
 function openForgotPassword(){
+  if(cloudEnabled && sbc){
+    openModal(tr("Mot de passe oublié ?","Forgot password?"), `
+      <div class="order-box"><p class="small muted">${tr("Saisissez l'email de votre compte. Un lien de réinitialisation vous sera envoyé par Supabase.","Enter your account email. A reset link will be sent by Supabase.")}</p></div>
+      <form id="forgot-form" onsubmit="return sendPasswordReset(event)">
+        <div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" required placeholder="vous@exemple.com"></div>
+        <button class="btn btn-red btn-block" type="submit">${tr("Envoyer le lien","Send reset link")}</button>
+      </form>
+      <p class="auth-hint" style="text-align:center">${tr("Si vous n'avez pas d'email, contactez SAFEL GROUPAGE sur WhatsApp.","If you have no email, contact SAFEL GROUPAGE on WhatsApp.")}</p>`,
+      `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "narrow");
+    return;
+  }
   const wa = String(db.settings.whatsapp||"").replace(/[^\d]/g,"");
   const msg = encodeURIComponent(tr("Bonjour SAFEL GROUPAGE, je souhaite réinitialiser le mot de passe de mon compte.","Hello SAFEL GROUPAGE, I would like to reset my account password."));
   openModal(t("Mot de passe oublié ?"), `
@@ -1108,11 +1259,52 @@ function openForgotPassword(){
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>
      <a class="btn" style="background:#25D366;color:#053b1c" href="https://wa.me/${wa}?text=${msg}" target="_blank" rel="noopener" onclick="toast('WhatsApp','info')">💬 ${t("Ouvrir WhatsApp")}</a>`, null, "narrow");
 }
-function setLang(lang){
+async function sendPasswordReset(e){
+  e.preventDefault();
+  if(!cloudEnabled || !sbc) return false;
+  const email = e.target.email.value.trim();
+  const {error} = await sbc.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+  if(error){ toast(tr("Envoi impossible : ","Send failed: ")+String(error.message||""), "error"); return false; }
+  closeModal();
+  toast(tr("Email de réinitialisation envoyé. Vérifiez votre boîte.","Reset email sent. Check your inbox."));
+  return false;
+}
+async function sendAdminReset(email){
+  if(!cloudEnabled || !sbc || !email) return;
+  const {error} = await sbc.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+  toast(error?tr("Envoi impossible : ","Send failed: ")+String(error.message||""):tr("Lien de réinitialisation envoyé.","Reset link sent."), error?"error":"info");
+}
+function openPasswordRecovery(){
+  openModal(tr("Nouveau mot de passe","New password"), `
+    <form id="recovery-form" onsubmit="return saveRecoveredPassword(event)">
+      <div class="field"><label>${tr("Nouveau mot de passe","New password")}</label><input class="input" type="password" name="password" minlength="6" required></div>
+      <div class="field"><label>${t("Confirmation")}</label><input class="input" type="password" name="confirm" minlength="6" required></div>
+      <button class="btn btn-red btn-block" type="submit">${t("Enregistrer")}</button>
+    </form>`, `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button>`, null, "narrow");
+}
+async function saveRecoveredPassword(e){
+  e.preventDefault();
+  const f=e.target;
+  if(f.password.value.length<6) return toast(tr("6 caractères minimum.","6 characters minimum."), "error");
+  if(f.password.value!==f.confirm.value) return toast(tr("La confirmation ne correspond pas.","Confirmation does not match."), "error");
+  const {error}=await sbc.auth.updateUser({password:f.password.value});
+  if(error) return toast(String(error.message||""), "error");
+  closeModal();
+  await sbc.auth.signOut();
+  session=null; renderAuth();
+  toast(tr("Mot de passe modifié. Connectez-vous.","Password changed. Please log in."));
+  return false;
+}
+async function setLang(lang){
   LANG = lang === "en" ? "en" : "fr";
   localStorage.setItem(LS_LANG, LANG);
   const u = currentUser();
-  if(u){ u.lang = LANG; saveDB(); }
+  if(u){
+    u.lang = LANG;
+    if(cloudEnabled && sbc && u.role==='client'){
+      try{ await sbc.rpc("update_profile",{p_name:u.name,p_phone:u.phone,p_lang:LANG}); }catch(e){}
+    }else{ saveDB(); }
+  }
   document.documentElement.lang = LANG;
   render();
   if(currentUser()) toast(LANG==="en"?"Language: English":"Langue : français", "info");
@@ -1170,7 +1362,7 @@ function shell(route, content){
   <div class="shell">
     <aside class="sidebar">
       <nav class="nav">${navHTML(route, u.role)}</nav>
-      <div class="side-note"><b>SAFEL GROUPAGE</b><br>${tr("Plateforme V4 · safelgroupage.com","V4 platform · safelgroupage.com")}<br>${tr("Données enregistrées localement.","Data stored locally.")}</div>
+      <div class="side-note"><b>SAFEL GROUPAGE</b><br>${tr("Plateforme V4 · safelgroupage.com","V4 platform · safelgroupage.com")}<br>${cloudEnabled?tr("Données synchronisées via Supabase.","Data synchronized via Supabase."):tr("Données enregistrées localement.","Data stored locally.")}</div>
     </aside>
     <main class="main">${content}</main>
   </div>`;
@@ -1327,6 +1519,7 @@ function openNotifications(){
   const u = currentUser(); if(!u) return;
   const list = db.notifications.filter(n=>n.userId===u.id).sort((a,b)=>new Date(b.date)-new Date(a.date));
   list.forEach(n=>n.read=true); saveDB();
+  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").then(()=>{},()=>{});
   $$(".topbar .icon-btn").forEach(btn=>{ if(btn.getAttribute("onclick")==="openNotifications()"){ const d=btn.querySelector(".dot"); if(d) d.remove(); } });
   const body = list.length ? `<div>${list.map(n=>`
     <div class="notif-item"><div class="notif-ico">${n.type==="payment"?"💳":n.type==="tax"?"🧮":"🔔"}</div><div><b>${esc(n.message)}</b><small>${esc(fmtDateTime(n.date))}</small></div></div>
@@ -1716,7 +1909,7 @@ function nextOrderRef(){
   db.orders.forEach(o=>{ const m = /^SF-\d{4}-(\d+)$/.exec(o.ref||""); if(m) max = Math.max(max, parseInt(m[1],10)); });
   return `SF-${year}-${String(max+1).padStart(4,"0")}`;
 }
-function placeOrder(e){
+async function placeOrder(e){
   e.preventDefault();
   const u = currentUser();
   const name = e.target.name.value.trim(), phone = e.target.phone.value.trim();
@@ -1728,6 +1921,25 @@ function placeOrder(e){
   for(const it of items){
     if(!it.product.available || it.product.hidden) return toast(`${it.product.name} ${tr("n'est plus disponible.","is no longer available.")}`, "error");
     if(it.product.cycleId !== cycle.id) return toast(tr("Produit d'un autre cycle dans le panier.","A product from another cycle is in the cart."), "error");
+  }
+  if(cloudEnabled){
+    if(u.name !== name || u.phone !== phone){
+      const prof = await sbc.rpc("update_profile",{p_name:name,p_phone:phone,p_lang:LANG});
+      if(prof.error){ toast(tr("Mise à jour du profil impossible.","Profile update failed."), "error"); return false; }
+    }
+    const {data,error} = await sbc.rpc("create_order",{p_items:items.map(it=>({productId:it.product.id,qty:it.qty,selections:it.selections}))});
+    if(error){
+      const msg = String(error.message||"");
+      const friendly = msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):msg.includes("MIXED_CYCLES")?tr("Les produits du panier appartiennent à plusieurs cycles.","Cart products belong to different cycles."):tr("Commande impossible : ","Order failed: ")+msg;
+      toast(friendly, "error"); return false;
+    }
+    cart = []; saveCart();
+    closeModal();
+    const ok = await refreshCloudData();
+    if(!ok) return false;
+    openOrderSuccess(data.id);
+    render();
+    return false;
   }
   if(u.name !== name || u.phone !== phone){ u.name = name; u.phone = phone; }
   const order = {
@@ -1831,12 +2043,25 @@ function openClientOrder(orderId){
      ${!isCancelled(o) && netPaid(o.id)<=0 && !clientTaxDocs(o.clientId).some(d=>d.paid>0) ? `<button class="btn btn-ghost" style="color:#b91c1c" onclick="clientCancelOrder('${o.id}')">${tr("Annuler la commande","Cancel order")}</button>`:""}
      <button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`);
 }
-function clientCancelOrder(orderId){
+async function clientCancelOrder(orderId){
   const o = db.orders.find(x=>x.id===orderId); if(!o) return;
   if(isCancelled(o)) return toast(tr("Commande déjà annulée.","Order already cancelled."), "info");
   if(netPaid(o.id)>0) return toast(tr("Des paiements sont déjà enregistrés : contactez SAFEL GROUPAGE.","Payments already exist: contact SAFEL GROUPAGE."), "error");
   if(clientTaxDocs(o.clientId).some(d=>d.paid>0)) return toast(tr("Des taxes sont déjà payées : contactez SAFEL GROUPAGE.","Taxes are already paid: contact SAFEL GROUPAGE."), "error");
   if(!confirm(tr("Annuler définitivement la commande ","Permanently cancel order ")+o.ref+" ?")) return;
+  if(cloudEnabled){
+    const {error} = await sbc.rpc("cancel_order",{p_order_id:orderId});
+    if(error){
+      const msg=String(error.message||"");
+      toast(msg.includes("ORDER_HAS_PAYMENTS")?tr("Des paiements existent déjà sur cette commande.","Payments already exist on this order."):msg.includes("TAXES_PAID")?tr("Des taxes sont déjà payées.","Taxes are already paid."):tr("Annulation impossible : ","Cancellation failed: ")+msg, "error");
+      return;
+    }
+    closeModal();
+    await refreshCloudData();
+    render();
+    toast(tr("Commande annulée.","Order cancelled."), "info");
+    return;
+  }
   const old = o.cancelled; o.cancelled = true;
   pushNotif(o.clientId, tr(`Votre commande ${o.ref} a été annulée.`,`Your order ${o.ref} has been cancelled.`), {type:"order",link:"orders"});
   db.users.filter(x=>x.role!=="client").forEach(x=>pushNotif(x.id, tr(`Commande ${o.ref} annulée par le client.`,`Order ${o.ref} cancelled by the client.`)));
@@ -1959,7 +2184,9 @@ function viewNotifications(){
 function markAllRead(){
   const u = currentUser();
   db.notifications.filter(n=>n.userId===u.id).forEach(n=>n.read=true);
-  saveDB(); render();
+  saveDB();
+  if(cloudEnabled && sbc) sbc.rpc("mark_notifications_read").then(()=>{},()=>{});
+  render();
 }
 function viewProfile(){
   const u = currentUser();
@@ -1969,7 +2196,7 @@ function viewProfile(){
       <div class="card"><div class="card-head"><h3>${tr("Informations personnelles","Personal information")}</h3></div><div class="card-body">
         <form onsubmit="return saveProfile(event)">
           <div class="field"><label>${t("Nom complet")}</label><input class="input" name="name" value="${esc(u.name)}" required></div>
-          <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u.email||"")}" placeholder="${tr("facultatif","optional")}"></div>
+          <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u.email||"")}" placeholder="${tr("facultatif","optional")}" ${cloudEnabled?"readonly":""}><span class="help">${cloudEnabled?tr("Email de connexion géré par Supabase.","Login email managed by Supabase."):""}</span></div>
           <div class="field"><label>${t("Téléphone")}</label><input class="input" name="phone" value="${esc(u.phone||"")}" required></div></div>
           <div class="field"><label>${tr("Langue","Language")}</label><select class="input" onchange="setLang(this.value)"><option value="fr" ${LANG==="fr"?"selected":""}>Français</option><option value="en" ${LANG==="en"?"selected":""}>English</option></select></div>
           <button class="btn btn-red" type="submit">${t("Enregistrer")}</button>
@@ -1986,25 +2213,48 @@ function viewProfile(){
       </div></div>
     </div>`);
 }
-function saveProfile(e){
+async function saveProfile(e){
   e.preventDefault();
   const u = currentUser(); const f = e.target;
+  const name = f.name.value.trim(), phone = f.phone.value.trim();
+  if(name.length < 2) return toast(tr("Nom requis.","Name required."), "error");
+  if(phone.replace(/[^\d]/g,"").length < 8) return toast(tr("Téléphone invalide.","Invalid phone."), "error");
+  if(cloudEnabled && sbc){
+    const {error} = await sbc.rpc("update_profile",{p_name:name,p_phone:phone,p_lang:LANG});
+    if(error){
+      toast(String(error.message||"").includes("PHONE_EXISTS")?tr("Ce téléphone est déjà utilisé.","This phone is already used."):tr("Mise à jour impossible.","Update failed."), "error");
+      return false;
+    }
+    u.name = name; u.phone = phone; u.lang = LANG;
+    saveDB(); render(); toast(tr("Profil mis à jour.","Profile updated."));
+    return false;
+  }
   const email = f.email.value.trim().toLowerCase();
   if(email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return toast(tr("Adresse email invalide.","Invalid email address."), "error");
   if(email && db.users.some(x=>x.id!==u.id && String(x.email||"").toLowerCase()===email)) return toast(tr("Cet email est déjà utilisé.","This email is already used."), "error");
-  if(db.users.some(x=>x.id!==u.id && normPhone(x.phone)===normPhone(f.phone.value))) return toast(tr("Ce téléphone est déjà utilisé.","This phone is already used."), "error");
+  if(db.users.some(x=>x.id!==u.id && normPhone(x.phone)===normPhone(phone))) return toast(tr("Ce téléphone est déjà utilisé.","This phone is already used."), "error");
   const old = JSON.stringify({name:u.name,email:u.email,phone:u.phone});
-  u.name = f.name.value.trim(); u.email = email; u.phone = f.phone.value.trim();
+  u.name = name; u.email = email; u.phone = phone;
   logAction(tr("Mise à jour du profil","Profile update"), old, JSON.stringify({name:u.name,email:u.email,phone:u.phone}));
   saveDB(); render(); toast(tr("Profil mis à jour.","Profile updated."));
   return false;
 }
-function changePassword(e){
+async function changePassword(e){
   e.preventDefault();
   const u = currentUser(); const f = e.target;
-  if(u.password !== f.current.value) return toast(tr("Mot de passe actuel incorrect.","Current password is incorrect."), "error");
   if(f.next.value.length < 4) return toast(tr("Le nouveau mot de passe est trop court.","New password is too short."), "error");
   if(f.next.value !== f.confirm.value) return toast(tr("La confirmation ne correspond pas.","Confirmation does not match."), "error");
+  if(cloudEnabled && sbc){
+    const {data:{user}} = await sbc.auth.getUser();
+    if(!user || !user.email) return toast(tr("Email de connexion introuvable.","Login email not found."), "error");
+    const {error:check} = await sbc.auth.signInWithPassword({email:user.email,password:f.current.value});
+    if(check) return toast(tr("Mot de passe actuel incorrect.","Current password is incorrect."), "error");
+    const {error} = await sbc.auth.updateUser({password:f.next.value});
+    if(error) return toast(tr("Modification impossible : ","Change failed: ")+String(error.message||""), "error");
+    e.target.reset(); toast(tr("Mot de passe modifié.","Password changed."));
+    return false;
+  }
+  if(u.password !== f.current.value) return toast(tr("Mot de passe actuel incorrect.","Current password is incorrect."), "error");
   u.password = f.next.value;
   logAction(tr("Changement de mot de passe","Password changed"));
   saveDB(); e.target.reset(); toast(tr("Mot de passe modifié.","Password changed."));
@@ -2447,7 +2697,7 @@ function openClientDetail(id){
     <div class="flex between center wrap gap-2 mb-2"><div><div class="muted small">${esc(u.email||"—")} · ${esc(u.phone||"—")}</div><h2 style="font-size:20px;margin-top:2px">${money(s.paid)}</h2><div class="small muted">${tr("Total encaissé","Total collected")}</div></div><div style="text-align:right"><div>${badge(tr("Solde","Balance")+" "+money(s.balance),"red")}</div><div class="mt-1">${badge(tr("Taxes","Taxes")+" "+money(s.taxDue),"amber")}</div></div></div>
     <div class="table-wrap"><table class="data"><thead><tr><th>${t("Commande")}</th><th>${t("Date")}</th><th class="t-right">${t("Montant")}</th><th>${t("Statut")}</th><th></th></tr></thead><tbody>${orders.length?orders.map(o=>`<tr><td><b>${esc(o.ref)}</b></td><td class="small">${fmtDate(o.createdAt)}</td><td class="t-right">${money(o.total)}</td><td>${isCancelled(o)?badge(t("Annulée"),"gray"):payStatusBadge(o)}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="closeModal();openAdminOrder('${o.id}')">${t("Gérer")}</button></td></tr>`).join(""):`<tr><td colspan="5" class="muted small">${tr("Aucune commande.","No order.")}</td></tr>`}</tbody></table></div>
     ${taxDocs.length?`<div class="section-title">🧮 ${t("Mes taxes")}</div><div class="table-wrap"><table class="data"><thead><tr><th>${t("Arrivage")}</th><th class="t-right">${t("Total")}</th><th>${t("Statut")}</th><th></th></tr></thead><tbody>${taxDocs.map(d=>`<tr><td>${esc(d.arrival.ref)}<br><small class="muted">${fmtDate(d.arrival.arrivalDate)}</small></td><td class="t-right">${money(d.total)}</td><td>${badge(t(PAY_LABEL[d.status]),PAY_TONE[d.status])}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="printTaxForClient('${d.arrival.id}','${u.id}')">📄</button></td></tr>`).join("")}</tbody></table></div>`:""}
-    <div class="doc-actions mt-2"><button class="btn btn-outline" onclick="openUserForm('${u.id}')">✏️ ${tr("Modifier le compte","Edit account")}</button><a class="btn btn-outline" href="https://wa.me/${String(u.phone||"").replace(/[^\d]/g,"")}" target="_blank" rel="noopener">💬 WhatsApp</a></div>`,
+    <div class="doc-actions mt-2"><button class="btn btn-outline" onclick="openUserForm('${u.id}')">✏️ ${tr("Modifier le compte","Edit account")}</button>${cloudEnabled&&u.email?`<button class="btn btn-outline" onclick="sendAdminReset('${esc(u.email)}')">🔑 ${tr("Envoyer un lien de réinitialisation","Send reset link")}</button>`:""}<a class="btn btn-outline" href="https://wa.me/${String(u.phone||"").replace(/[^\d]/g,"")}" target="_blank" rel="noopener">💬 WhatsApp</a></div>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "wide");
 }
 function exportClientsCSV(){
@@ -3139,6 +3389,7 @@ function savePermissions(){
 }
 function openUserForm(id){
   const me = currentUser();
+  if(cloudEnabled && !id){ toast(tr("Les comptes se créent via Supabase Auth. Les clients s'inscrivent eux-mêmes ; les comptes internes se créent depuis le tableau de bord Supabase.","Accounts are created via Supabase Auth. Clients register themselves; internal accounts are created from the Supabase dashboard."), "info"); return; }
   const u = id ? db.users.find(x=>x.id===id) : null;
   const allowedRoles = Object.keys(ROLES).filter(r=>{
     if(u && u.role==="client") return r==="client";
@@ -3150,8 +3401,8 @@ function openUserForm(id){
   openModal(u?tr("Modifier l'utilisateur","Edit user"):tr("Nouvel utilisateur interne","New internal user"), `
     <form id="user-form" onsubmit="return saveUser(event,'${u?u.id:""}')">
       <div class="field"><label>${t("Nom complet")}</label><input class="input" name="name" value="${esc(u?u.name:"")}" required></div>
-      <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u?u.email||"":"")}" placeholder="${tr("facultatif","optional")}"></div><div class="field"><label>${t("Téléphone")}</label><input class="input" name="phone" value="${esc(u?u.phone||"":"")}" required></div></div>
-      <div class="field-row"><div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role">${optionsHTML(allowedRoles,role,ROLES)}</select></div><div class="field"><label>${u?tr("Nouveau mot de passe (optionnel)","New password (optional)"):t("Mot de passe")}</label><input class="input" type="password" name="password" ${u?"":"required"} minlength="4" placeholder="${u?tr("Laisser vide pour conserver","Leave blank to keep"):tr("4 caractères min.","4 characters min.")}"></div></div>
+      <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u?u.email||"":"")}" placeholder="${tr("facultatif","optional")}" ${cloudEnabled?"readonly":""}></div><div class="field"><label>${t("Téléphone")}</label><input class="input" name="phone" value="${esc(u?u.phone||"":"")}" required></div></div>
+      <div class="field-row"><div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role">${optionsHTML(allowedRoles,role,ROLES)}</select></div>${cloudEnabled?`<div class="field"><label>${tr("Mot de passe","Password")}</label><div class="input" style="background:#f7faf9">${tr("Géré par Supabase Auth","Managed by Supabase Auth")}</div></div>`:`<div class="field"><label>${u?tr("Nouveau mot de passe (optionnel)","New password (optional)"):t("Mot de passe")}</label><input class="input" type="password" name="password" ${u?"":"required"} minlength="4" placeholder="${u?tr("Laisser vide pour conserver","Leave blank to keep"):tr("4 caractères min.","4 characters min.")}"></div>`}</div>
       <div class="field"><label>${tr("Langue","Language")}</label><select class="input" name="lang"><option value="fr" ${!u||u.lang!=="en"?"selected":""}>Français</option><option value="en" ${u&&u.lang==="en"?"selected":""}>English</option></select></div>
       <p class="help">${tr("Les utilisateurs internes ont accès à l'administration selon leur rôle et les permissions configurées.","Internal users access administration according to their role and configured permissions.")}</p>
     </form>`,
@@ -3160,6 +3411,7 @@ function openUserForm(id){
 function saveUser(e, id){
   e.preventDefault();
   const f = e.target; const me = currentUser();
+  if(cloudEnabled && !id) return toast(tr("Création de compte via Supabase Auth requise.","Account creation requires Supabase Auth."), "error");
   const name = f.name.value.trim(), email = f.email.value.trim().toLowerCase(), phone = f.phone.value.trim(), role = f.role.value;
   const target = id ? db.users.find(x=>x.id===id) : null;
   if(target && target.role==="superadmin" && me.role!=="superadmin") return toast(tr("Seul un super administrateur peut modifier ce compte.","Only a super administrator can edit this account."), "error");
@@ -3173,7 +3425,7 @@ function saveUser(e, id){
     if(u.role==="superadmin" && role!=="superadmin" && db.users.filter(x=>x.role==="superadmin").length<=1) return toast(tr("Impossible de retirer le dernier super administrateur.","Cannot remove the last super administrator."), "error");
     const old = JSON.stringify({name:u.name,email:u.email,phone:u.phone,role:u.role,lang:u.lang});
     Object.assign(u,{name,email,phone,role,lang:f.lang.value});
-    if(f.password.value) u.password = f.password.value;
+    if(!cloudEnabled && f.password && f.password.value) u.password = f.password.value;
     logAction(tr("Utilisateur modifié","User edited")+" : "+name, old, JSON.stringify({name,email,phone,role,lang:f.lang.value}));
   }else{
     if(!f.password.value || f.password.value.length<4) return toast(tr("Mot de passe de 4 caractères minimum requis.","Password of at least 4 characters required."), "error");
@@ -3205,8 +3457,11 @@ function viewSettings(){
   const size = (JSON.stringify(db).length/1024).toFixed(1);
   const logs = db.logs.slice(0,25).map(l=>`<div class="log-item"><span>${esc(l.action)}</span><span class="muted nowrap">${esc(userName(l.userId))} · ${esc(fmtDateTime(l.date))}</span></div>`).join("");
   const hasLegacy = !!localStorage.getItem(LEGACY_DB_KEYS[0]);
+  const hasLocalData = !!localStorage.getItem(LS_DB_LOCAL) || hasLegacy;
   const legacyInfo = db.migrations && db.migrations.legacyImportInfo ? db.migrations.legacyImportInfo : null;
-  const legacyBlock = (db.migrations && db.migrations.legacyV1 && db.migrations.legacyImportMode!=="dismissed")
+  const legacyBlock = cloudEnabled
+    ? `<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Base cloud Supabase active","Supabase cloud database active")}</p><p class="small muted">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils connectés. Les données locales de l'ancienne version restent conservées dans le navigateur ; elles peuvent être importées par l'administrateur.","Accounts, orders, payments and taxes are shared across connected devices. Local data from the previous version remains in the browser and can be imported by the administrator.")}</p>${hasLocalData?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8;margin-bottom:8px"><b class="small">⚠️ ${tr("Ancienne base locale détectée","Local previous database detected")}</b><p class="small muted">${tr("Exportez d'abord la base locale, puis importez-la vers Supabase. L'import remplace les données cloud actuelles.","Export the local database first, then import it to Supabase. The import replaces current cloud data.")}</p><div class="doc-actions mt-1"><button class="btn btn-sm btn-outline" onclick="exportLocalBackup()">⬇️ ${tr("Télécharger la base locale","Download local database")}</button><button class="btn btn-sm btn-outline" onclick="cloudImportLocalData()">♻️ ${tr("Importer vers Supabase","Import to Supabase")}</button></div></div>`:""}`
+    : (db.migrations && db.migrations.legacyV1 && db.migrations.legacyImportMode!=="dismissed")
     ? `<p class="small muted">${tr("Ancienne base importée","Previous database imported")}${db.migrations.legacyImportedAt?" "+tr("le","on")+" "+esc(fmtDateTime(db.migrations.legacyImportedAt)):""} (${esc(db.migrations.legacyImportMode||"auto")}).</p>
        ${legacyInfo?`<div class="pay-line"><span>${tr("Comptes repris","Accounts restored")}</span><b>${legacyInfo.users||0}</b></div><div class="pay-line"><span>${tr("Commandes reprises","Orders restored")}</span><b>${legacyInfo.orders||0}</b></div><div class="pay-line"><span>${tr("Paiements repris","Payments restored")}</span><b>${legacyInfo.payments||0}</b></div><div class="pay-line"><span>${tr("Taxes reprises","Taxes restored")}</span><b>${legacyInfo.taxes||0}</b></div>`:""}
        ${db.legacyPurchases&&db.legacyPurchases.length?`<p class="help">${db.legacyPurchases.length} ${tr("ancien(s) achat(s) fournisseur conservé(s) en archive, non affiché(s) dans le menu V4.","old supplier purchase(s) kept in archive, not displayed in the V4 menu.")}</p>`:""}`
@@ -3221,15 +3476,16 @@ function viewSettings(){
         <div class="field"><label>${tr("Langue par défaut","Default language")}</label><select class="input" name="defaultLang"><option value="fr" ${db.settings.defaultLang!=="en"?"selected":""}>Français</option><option value="en" ${db.settings.defaultLang==="en"?"selected":""}>English</option></select></div>
         <button class="btn btn-red" type="submit">${t("Enregistrer")}</button></form>
       </div>
-      <div class="settings-sec"><h3>💾 ${tr("Sauvegarde des données","Data backup")}</h3><p class="small muted mb-2">${tr("Les données sont stockées dans le navigateur de cet appareil. Exportez régulièrement une sauvegarde JSON.","Data is stored in this device's browser. Export a JSON backup regularly.")}</p><div class="doc-actions"><button class="btn btn-outline" onclick="exportBackup()">⬇️ ${tr("Exporter la sauvegarde","Export backup")}</button><label class="btn btn-outline" style="cursor:pointer">⬆️ ${tr("Importer","Import")}<input type="file" accept=".json,application/json" style="display:none" onchange="importBackup(this)"></label></div><p class="help">${tr("L'import remplace toutes les données actuelles. À utiliser avec précaution.","Import replaces all current data. Use with caution.")}</p></div>
-      <div class="settings-sec danger-zone"><h3>⚠️ ${tr("Zone sensible","Danger zone")}</h3><p class="small muted mb-2">${tr("Réinitialiser l'application efface toutes les modifications et restaure les données de démonstration.","Resetting the app erases all changes and restores demo data.")}</p><button class="btn btn-danger" onclick="resetDemo()">${tr("Réinitialiser la démonstration","Reset demo")}</button></div>
+      <div class="settings-sec"><h3>💾 ${tr("Sauvegarde des données","Data backup")}</h3><p class="small muted mb-2">${cloudEnabled?tr("Les données sont stockées dans Supabase. Exportez régulièrement une sauvegarde JSON de sécurité.","Data is stored in Supabase. Export a JSON safety backup regularly."):tr("Les données sont stockées dans le navigateur de cet appareil. Exportez régulièrement une sauvegarde JSON.","Data is stored in this device's browser. Export a JSON backup regularly.")}</p><div class="doc-actions"><button class="btn btn-outline" onclick="exportBackup()">⬇️ ${tr("Exporter la sauvegarde","Export backup")}</button>${!cloudEnabled?`<label class="btn btn-outline" style="cursor:pointer">⬆️ ${tr("Importer","Import")}<input type="file" accept=".json,application/json" style="display:none" onchange="importBackup(this)"></label>`:""}</div><p class="help">${cloudEnabled?tr("En mode cloud, la restauration se fait depuis le tableau de bord Supabase.","In cloud mode, restore is done from the Supabase dashboard."):tr("L'import remplace toutes les données actuelles. À utiliser avec précaution.","Import replaces all current data. Use with caution.")}</p></div>
+      ${!cloudEnabled?`<div class="settings-sec danger-zone"><h3>⚠️ ${tr("Zone sensible","Danger zone")}</h3><p class="small muted mb-2">${tr("Réinitialiser l'application efface toutes les modifications et restaure les données de démonstration.","Resetting the app erases all changes and restores demo data.")}</p><button class="btn btn-danger" onclick="resetDemo()">${tr("Réinitialiser la démonstration","Reset demo")}</button></div>`:""}
     </div><div>
       <div class="settings-sec"><h3>📦 ${tr("Données de l'application","Application data")}</h3>
         <div class="pay-line"><span>${t("Clients")}</span><b>${db.users.filter(u=>u.role==="client").length}</b></div><div class="pay-line"><span>${t("Cycles")}</span><b>${db.cycles.length}</b></div><div class="pay-line"><span>${t("Produits")}</span><b>${db.products.length}</b></div><div class="pay-line"><span>${t("Commandes")}</span><b>${db.orders.length}</b></div><div class="pay-line"><span>${t("Paiements")}</span><b>${db.payments.length}</b></div><div class="pay-line"><span>${t("Arrivages")}</span><b>${db.arrivals.length}</b></div><div class="pay-line"><span>${t("Taxes clients")}</span><b>${db.taxPayments.length} ${tr("paiement(s)","payment(s)")}</b></div><div class="pay-line"><span>${t("Récupérations")}</span><b>${db.pickups.length}</b></div><div class="pay-line"><span>${tr("Espace utilisé","Space used")}</span><b>${size} Ko</b></div>
       </div>
       <div class="settings-sec"><h3>♻️ ${tr("Reprise des données","Data recovery")}</h3>${legacyBlock}</div>
       <div class="settings-sec"><h3>📝 ${tr("Journal d'activité","Activity log")}</h3>${logs||`<p class="small muted">${tr("Aucune action enregistrée.","No action recorded.")}</p>`}<a class="small" href="#/admin/history">${t("Tout voir")} →</a></div>
-      <div class="settings-sec"><h3>ℹ️ ${tr("À propos","About")}</h3><p class="small muted">SAFEL GROUPAGE — V4 · ${tr("Décembre 2026","December 2026")}<br>${tr("Application PWA responsive. Version de démonstration locale.","Responsive PWA. Local demo version.")}<br>${tr("Architecture de production prévue : Next.js + Supabase / PostgreSQL.","Planned production stack: Next.js + Supabase / PostgreSQL.")}</p></div>
+      <div class="settings-sec"><h3>☁️ ${tr("Synchronisation cloud","Cloud sync")}</h3>${cloudEnabled?`<p class="small" style="color:var(--green);font-weight:800">✅ ${tr("Connecté à Supabase","Connected to Supabase")}</p><div class="pay-line"><span>${tr("Projet","Project")}</span><b>safel-groupage</b></div><div class="pay-line"><span>URL</span><b class="small" style="overflow-wrap:anywhere">${esc(CLOUD_URL)}</b></div><div class="pay-line"><span>${tr("Rôle cloud","Cloud role")}</span><b>${esc(db._cloudRole||currentUser().role)}</b></div><p class="help">${tr("Les comptes, commandes, paiements et taxes sont partagés entre les appareils. Les photos restent incluses dans les données synchronisées.","Accounts, orders, payments and taxes are shared across devices. Photos are included in synchronized data.")}</p>`:`<p class="small muted">${tr("Mode local actif. Configurez Supabase pour le multi-utilisateur.","Local mode active. Configure Supabase for multi-user.")}</p>`}</div>
+      <div class="settings-sec"><h3>ℹ️ ${tr("À propos","About")}</h3><p class="small muted">SAFEL GROUPAGE — V4 Cloud · ${tr("Décembre 2026","December 2026")}<br>${cloudEnabled?tr("Application PWA connectée à Supabase.","PWA connected to Supabase."):tr("Version de démonstration locale.","Local demo version.")}<br>${tr("Base de données : Supabase / PostgreSQL.","Database: Supabase / PostgreSQL.")}</p></div>
     </div></div>`);
 }
 function saveSettings(e){
@@ -3249,7 +3505,84 @@ function exportBackup(){
   downloadFile(`safel-groupage-sauvegarde-${stamp}.json`,JSON.stringify(db,null,2),"application/json");
   toast(tr("Sauvegarde exportée.","Backup exported."));
 }
+function localDataForCloud(){
+  try{
+    const raw = localStorage.getItem(LS_DB_LOCAL);
+    if(raw){ const d=JSON.parse(raw); if(d && Array.isArray(d.users) && d.users.length) return d; }
+    const v1 = localStorage.getItem(LEGACY_DB_KEYS[0]);
+    if(v1){ const d=JSON.parse(v1); if(d && Array.isArray(d.users) && d.users.length) return convertLegacyDB(d); }
+  }catch(e){}
+  return null;
+}
+function exportLocalBackup(){
+  const local = localDataForCloud();
+  if(!local) return toast(tr("Aucune base locale détectée.","No local database found."), "error");
+  downloadFile("safel-groupage-base-locale.json",JSON.stringify(local,null,2),"application/json");
+  toast(tr("Base locale exportée.","Local database exported."));
+}
+async function cloudImportLocalData(){
+  if(!cloudEnabled || !sbc) return;
+  const local = localDataForCloud();
+  if(!local) return toast(tr("Aucune base locale détectée dans ce navigateur.","No local database found in this browser."), "error");
+  const me = currentUser();
+  if(!me) return;
+  const localUsers = local.users || [];
+  if(!confirm(tr(`Importer ${localUsers.length} compte(s) et les données locales vers Supabase ? Les données cloud actuelles seront remplacées. Exportez d'abord une sauvegarde.`,`Import ${localUsers.length} account(s) and local data to Supabase? Current cloud data will be replaced. Export a backup first.`))) return;
+  const idMap = {};
+  const failures = [];
+  for(const lu of localUsers){
+    const phoneDigits = String(lu.phone||"").replace(/[^0-9]/g,"");
+    const email = String(lu.email||"").trim().toLowerCase() || (phoneDigits+"@phone.safelgroupage.com");
+    let authId = null;
+    if(me.email && email === String(me.email).toLowerCase()) authId = me.id;
+    if(!authId){
+      const pass = lu.password || "";
+      if(!pass){ failures.push(lu.name+" ("+tr("mot de passe absent","missing password")+")"); continue; }
+      try{
+        const tr2 = await fetch(CLOUD_URL+"/auth/v1/token?grant_type=password",{method:"POST",headers:{apikey:CLOUD_ANON_KEY,"Content-Type":"application/json"},body:JSON.stringify({email,password:pass})});
+        const tj = await tr2.json().catch(()=>({}));
+        if(tr2.ok && tj.user && tj.user.id) authId = tj.user.id;
+        if(!authId){
+          const r = await fetch(CLOUD_URL+"/auth/v1/signup",{method:"POST",headers:{apikey:CLOUD_ANON_KEY,"Content-Type":"application/json"},body:JSON.stringify({email,password:pass,data:{name:lu.name,phone:lu.phone||"",lang:lu.lang||"fr"}})});
+          const j = await r.json().catch(()=>({}));
+          if(r.ok && j.user && j.user.id) authId = j.user.id;
+        }
+      }catch(e){}
+    }
+    if(authId) idMap[lu.id] = authId;
+    else failures.push(lu.name+" ("+email+")");
+  }
+  if(failures.length){
+    toast(tr("Import interrompu. Comptes non migrés : ","Import stopped. Unmigrated accounts: ")+failures.join(", "), "error");
+    return;
+  }
+  const data = JSON.parse(JSON.stringify(local));
+  const mapId = id => idMap[id] || id;
+  data.users = (data.users||[]).map(u=>{
+    const email = String(u.email||"").trim().toLowerCase();
+    const phoneDigits = String(u.phone||"").replace(/[^0-9]/g,"");
+    const authEmail = email || (phoneDigits+"@phone.safelgroupage.com");
+    const isSynthetic = authEmail.endsWith("@phone.safelgroupage.com");
+    return {...u, id:mapId(u.id), email:isSynthetic?"":(u.email||""), password:undefined, lang:u.lang||"fr"};
+  });
+  data.orders = (data.orders||[]).map(o=>({...o,clientId:mapId(o.clientId)}));
+  data.arrivals = (data.arrivals||[]).map(a=>({...a,allocations:(a.allocations||[]).map(al=>({...al,clientId:mapId(al.clientId)}))}));
+  data.taxPayments = (data.taxPayments||[]).map(t=>({...t,clientId:mapId(t.clientId)}));
+  data.pickups = (data.pickups||[]).map(p=>({...p,clientId:mapId(p.clientId)}));
+  data.waMessages = (data.waMessages||[]).map(w=>({...w,clientId:mapId(w.clientId)}));
+  data.notifications = (data.notifications||[]).map(n=>({...n,userId:mapId(n.userId)}));
+  data.logs = (data.logs||[]).map(l=>({...l,userId:mapId(l.userId)}));
+  if(!data.users.some(u=>u.id===me.id)) data.users.push({...me,password:undefined,role:me.role});
+  data.migrations = {...(data.migrations||{}),legacyV1:true,cloud:true,cloudImportedAt:nowISO(),legacyImportMode:"manual"};
+  delete data._cloudVersion; delete data._cloudRole; delete data._cloudUid;
+  const {data:version,error} = await sbc.rpc("admin_import_data",{p_data:data});
+  if(error){ toast(tr("Import cloud impossible : ","Cloud import failed: ")+String(error.message||""), "error"); return; }
+  await refreshCloudData();
+  render();
+  toast(tr("Base locale importée dans Supabase.","Local database imported into Supabase."));
+}
 function importLegacyNow(){
+  if(cloudEnabled) return toast(tr("Import local désactivé en mode cloud. Utilisez l'import via Supabase.","Local import is disabled in cloud mode. Use the Supabase import."), "info");
   const old = importLegacyFromStorage();
   if(!old) return toast(tr("Aucune ancienne base V3 sur cet appareil. Importez un fichier JSON.","No old V3 database on this device. Import a JSON file."), "error");
   if(!confirm(tr("Importer l'ancienne base et récupérer les comptes, commandes et paiements ?","Import the old database and recover accounts, orders and payments?"))) return;
@@ -3262,6 +3595,10 @@ function importLegacyNow(){
   toast(tr("Ancienne base importée.","Previous database imported."));
 }
 function importBackup(input){
+  if(cloudEnabled){
+    input.value = "";
+    return toast(tr("L'import de sauvegarde locale est désactivé en mode cloud. Contactez l'administrateur pour une restauration Supabase.","Local backup import is disabled in cloud mode. Contact the administrator for a Supabase restore."), "info");
+  }
   const file = input.files && input.files[0]; if(!file) return;
   const reader = new FileReader();
   reader.onload = () => {
@@ -3288,6 +3625,7 @@ function importBackup(input){
   reader.readAsText(file); input.value = "";
 }
 function resetDemo(){
+  if(cloudEnabled) return toast(tr("La réinitialisation locale est désactivée en mode cloud. Utilisez le tableau de bord Supabase.","Local reset is disabled in cloud mode. Use the Supabase dashboard."), "info");
   if(!confirm(tr("Réinitialiser toutes les données et restaurer la démonstration ?","Reset all data and restore the demo?"))) return;
   if(!confirm(tr("Cette action est irréversible. Confirmer la réinitialisation ?","This action is irreversible. Confirm reset?"))) return;
   db = seedDB();
@@ -3324,28 +3662,68 @@ document.addEventListener("keydown", (e)=>{
   if(e.key==="Escape" && $("#modal-root").innerHTML) closeModal();
 });
 (function init(){
-  if(session && !currentUser()){
+  if(!cloudEnabled){
+    if(session && !currentUser()){
+      session = null;
+      localStorage.removeItem(LS_SESSION);
+    }
+    const u = currentUser();
+    if(u && u.lang) LANG = u.lang;
+    else LANG = localStorage.getItem(LS_LANG) || db.settings.defaultLang || "fr";
+    document.documentElement.lang = LANG;
+    if(db.migrations && db.migrations.legacyV1) migrateLegacyCarts();
+    if(u) loadCart();
+    render();
+    if(legacyImportNotice){
+      const info = legacyImportNotice;
+      setTimeout(()=>{ toast(tr(`Ancienne base restaurée : ${info.users||0} compte(s), ${info.orders||0} commande(s).`,`Previous database restored: ${info.users||0} account(s), ${info.orders||0} order(s).`), "info"); }, 500);
+      legacyImportNotice = null;
+    }
+    return;
+  }
+  legacyImportNotice = null;
+  $("#app").innerHTML = `<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0a1f44;color:#fff;flex-direction:column;gap:18px;padding:24px;text-align:center">
+    <div style="font-family:'Arial Black',Arial;font-style:italic;font-weight:900;font-size:38px"><span style="color:#e30613">Sa</span>FEL</div>
+    <div class="logo-sub" style="color:#b9c8e6">GROUP</div>
+    <div style="width:42px;height:42px;border:4px solid rgba(255,255,255,.2);border-top-color:#e30613;border-radius:50%;animation:spin 1s linear infinite"></div>
+    <div style="color:#c4d1ea;font-size:13px">${tr("Connexion sécurisée au cloud…","Connecting securely to the cloud…")}</div>
+    <style>@keyframes spin{to{transform:rotate(360deg)}}</style>
+  </div>`;
+  (async()=>{
+    try{
+      const {data:{session:s}} = await sbc.auth.getSession();
+      if(s){
+        session = { userId:s.user.id };
+        const ok = await refreshCloudData();
+        if(ok){
+          const u = currentUser();
+          if(u && u.lang) LANG = u.lang;
+          document.documentElement.lang = LANG;
+          if(u) loadCart();
+          render();
+          return;
+        }
+      }
+    }catch(e){ console.warn("Cloud init", e); }
     session = null;
-    localStorage.removeItem(LS_SESSION);
-  }
-  const u = currentUser();
-  if(u && u.lang) LANG = u.lang;
-  else LANG = localStorage.getItem(LS_LANG) || db.settings.defaultLang || "fr";
-  document.documentElement.lang = LANG;
-  if(db.migrations && db.migrations.legacyV1) migrateLegacyCarts();
-  if(u) loadCart();
-  render();
-  if(legacyImportNotice){
-    const info = legacyImportNotice;
-    setTimeout(()=>{
-      toast(tr(`Ancienne base restaurée : ${info.users||0} compte(s), ${info.orders||0} commande(s).`,`Previous database restored: ${info.users||0} account(s), ${info.orders||0} order(s).`), "info");
-    }, 500);
-    legacyImportNotice = null;
-  }
-  if("serviceWorker" in navigator && location.protocol.startsWith("http")){
-    navigator.serviceWorker.register("sw.js").catch(()=>{});
-  }
+    renderAuth();
+  })();
 })();
+if(cloudEnabled && sbc){
+  sbc.auth.onAuthStateChange((event,s)=>{
+    if(event==="PASSWORD_RECOVERY"){
+      openPasswordRecovery();
+      return;
+    }
+    if(event==="SIGNED_OUT" && !window.__cloudLoggingOut){
+      session = null;
+      renderAuth();
+    }
+  });
+}
+if("serviceWorker" in navigator && location.protocol.startsWith("http")){
+  navigator.serviceWorker.register("sw.js").catch(()=>{});
+}
 </script>
 </body>
 </html>
