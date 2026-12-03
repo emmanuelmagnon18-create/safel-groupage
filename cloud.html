@@ -2523,7 +2523,19 @@ async function productPhotoAddFiles(files){
     if(!file.type.startsWith("image/")) continue;
     try{
       const data = await compressImage(file);
-      if(productPhotoDraft.length<3) productPhotoDraft.push(data);
+      if(cloudEnabled && sbc){
+        const blob = await (await fetch(data)).blob();
+        const path = "products/"+crypto.randomUUID()+".jpg";
+        const {error} = await sbc.storage.from("product-photos").upload(path,blob,{contentType:"image/jpeg",cacheControl:"31536000",upsert:false});
+        if(error){
+          toast(tr("Envoi de la photo impossible : ","Photo upload failed: ")+String(error.message||""), "error");
+          continue;
+        }
+        const {data:pub} = sbc.storage.from("product-photos").getPublicUrl(path);
+        if(productPhotoDraft.length<3 && pub && pub.publicUrl) productPhotoDraft.push(pub.publicUrl);
+      }else{
+        if(productPhotoDraft.length<3) productPhotoDraft.push(data);
+      }
     }catch(e){
       toast(tr("Impossible de lire cette image.","Cannot read this image."), "error");
     }
@@ -3367,7 +3379,7 @@ function viewUsers(){
   const editableRoles = ["admin","comptable","agent","entrepot"];
   const permRows = ADMIN_PAGES.filter(p=>p.route!=="admin/users").map(p=>`<tr><td><b>${esc(t(p.label))}</b><br><small class="muted">${esc(p.route)}</small></td>${editableRoles.map(r=>`<td class="t-center"><input type="checkbox" class="perm-check" data-role="${r}" data-route="${p.route}" ${(db.settings.permissions[r]||[]).includes(p.route)?"checked":""} ${me.role!=="superadmin"?"disabled":""}></td>`).join("")}</tr>`).join("");
   $("#app").innerHTML = shell("admin/users", `
-    ${pageHead(t("Utilisateurs et permissions"),tr("Comptes internes, rôles et accès configurables.","Internal accounts, roles and configurable access."),`<button class="btn btn-red" onclick="openUserForm()">＋ ${tr("Nouvel utilisateur interne","New internal user")}</button>`)}
+    ${pageHead(t("Utilisateurs et permissions"),tr("Comptes internes, rôles et accès configurables.","Internal accounts, roles and configurable access."),cloudEnabled?`<a class="btn btn-outline" href="https://supabase.com/dashboard/project/gbqyxeixevcexgqwmcpc/auth/users" target="_blank" rel="noopener">☁️ ${tr("Comptes Supabase","Supabase users")}</a>`:`<button class="btn btn-red" onclick="openUserForm()">＋ ${tr("Nouvel utilisateur interne","New internal user")}</button>`)}
     <div class="kpi-grid"><div class="kpi"><div class="k-label">👥 ${t("Clients")}</div><div class="k-value">${db.users.filter(u=>u.role==="client").length}</div></div><div class="kpi blue"><div class="k-label">🧑‍💼 ${tr("Équipe interne","Internal team")}</div><div class="k-value">${db.users.filter(u=>u.role!=="client").length}</div></div><div class="kpi green"><div class="k-label">🆕 ${tr("Ce mois","This month")}</div><div class="k-value">${db.users.filter(u=>new Date(u.createdAt).getMonth()===new Date().getMonth()).length}</div></div></div>
     <div class="card"><div class="table-wrap"><table class="data"><thead><tr><th>${t("Utilisateur")}</th><th>${t("Statut")}</th><th>${tr("Inscription","Registered")}</th><th class="t-center">${t("Commandes")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <div class="section-title">🔐 ${tr("Permissions par rôle","Permissions by role")}</div>
