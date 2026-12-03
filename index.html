@@ -240,7 +240,6 @@ table.data tbody tr:hover{background:#fbfcff}
 @media(max-width:480px){
   .top-actions .btn span{display:none}
   .kpi .k-value{font-size:18px}
-  .lang-switch{display:none}
 }
 
 /* ---------- CATALOGUE ---------- */
@@ -493,6 +492,7 @@ const EN = {
   "Total général":"Grand total","Taxes calculées":"Calculated taxes","Taxes encaissées":"Collected taxes","Taxes restantes":"Remaining taxes","Colis restants":"Remaining packages","Colis récupérés":"Collected packages",
   "Arrivage":"Arrival","Sélection des produits arrivés":"Select arrived products","Produits arrivés":"Arrived products","Quantités allouées":"Allocated quantities","Quantités non allouées":"Unallocated quantities","Notifications WhatsApp":"WhatsApp notifications","Paiement des taxes":"Tax payment","Suivi des récupérations":"Pickup tracking","PDF global":"Global PDF","PDF individuels":"Individual PDFs",
   "Commande":"Order","Tout":"All","Quantité taxée":"Taxed quantity",
+  "Colis à récupérer":"Packages to collect","Produits disponibles":"Available products",
   "Super administrateur":"Super administrator","Administrateur":"Administrator","Comptable":"Accountant","Agent d'achat":"Purchasing agent","Agent d'entrepôt":"Warehouse agent"
 };
 let LANG = localStorage.getItem(LS_LANG) || "fr";
@@ -1825,11 +1825,11 @@ function viewDashboard(){
     ${pageHead(t("Tableau de bord"),tr("Vue d'ensemble de l'activité SAFEL GROUPAGE.","SAFEL GROUPAGE activity overview."),`<select class="input" style="max-width:240px" onchange="ui.dashCycle=this.value;render()"><option value="all" ${ui.dashCycle==="all"?"selected":""}>${t("Tous les cycles")}</option>${cycles.map(c=>`<option value="${c.id}" ${ui.dashCycle===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select><a class="btn btn-red" href="#/admin/orders">🧾 ${t("Commandes")}</a>`)}
     <div class="kpi-grid">
       <div class="kpi"><div class="k-label">👥 ${t("Clients")}</div><div class="k-value">${clients}</div><div class="k-sub">${tr("comptes clients","client accounts")}</div></div>
-      <div class="kpi blue"><div class="k-label">🧾 ${t("Commandes")}</div><div class="k-value">${active.length}</div><div class="k-sub">${unpaid} ${t("Non payé")} · ${partial} ${t("Partiellement payé")}</div></div>
+      <div class="kpi blue"><div class="k-label">🧾 ${t("Commandes")}</div><div class="k-value">${active.length}</div><div class="k-sub">${unpaid} ${t("Non payé")} · ${partial} ${t("Partiellement payé")} · ${paid} ${t("Payé")}</div></div>
       <div class="kpi${canSeeCosts()?"":" blue"}"><div class="k-label">📈 ${t("Chiffre d'affaires")}</div><div class="k-value">${money(ca)}</div><div class="k-sub">${tr("commandes entièrement payées","fully paid orders")}</div></div>
       <div class="kpi green"><div class="k-label">💵 ${t("Encaissé")}</div><div class="k-value">${money(received)}</div><div class="k-sub">${tr("tous paiements enregistrés","all recorded payments")}</div></div>
       <div class="kpi red"><div class="k-label">⏳ ${t("Reste à encaisser")}</div><div class="k-value">${money(outstanding)}</div><div class="k-sub">${tr("solde des commandes actives","active order balances")}</div></div>
-      ${canSeeCosts()?`<div class="kpi green"><div class="k-label">📊 ${t("Marge")}</div><div class="k-value">${money(margin)}</div><div class="k-sub">${t("Chiffre d'affaires")} − ${t("Coût")}</div></div>`:""}
+      ${canSeeCosts()?`<div class="kpi green"><div class="k-label">📊 ${t("Marge")}</div><div class="k-value">${money(margin)}</div><div class="k-sub">${t("Chiffre d'affaires")} − ${t("Coût")}</div></div><div class="kpi"><div class="k-label">🏷️ ${t("Coût")}</div><div class="k-value">${money(cost)}</div><div class="k-sub">${tr("coût d'achat des commandes payées","purchase cost of paid orders")}</div></div>`:""}
       <div class="kpi amber"><div class="k-label">🧮 ${t("Taxes calculées")}</div><div class="k-value">${money(taxTotal)}</div><div class="k-sub">${t("Encaissé")} : ${money(taxPaid)}</div></div>
       <div class="kpi blue"><div class="k-label">📦 ${t("Colis restants")}</div><div class="k-value">${Math.max(0,arrivedTotal-pickedTotal)}</div><div class="k-sub">${pickedTotal}/${arrivedTotal} ${tr("récupérés","collected")}</div></div>
     </div>
@@ -2644,7 +2644,7 @@ function viewPickups(){
   if(ui.pickupFilter && ui.pickupFilter!=="all") rows = rows.filter(r=>r.state === (ui.pickupFilter==="collected"?"all":ui.pickupFilter));
   const q = (ui.pickupSearch||"").trim().toLowerCase();
   if(q) rows = rows.filter(r=>[r.client?r.client.name:"",r.order?r.order.ref:"",r.product?r.product.name:""].join(" ").toLowerCase().includes(q));
-  const table = rows.map(r=>`<tr><td><b>${esc(r.client?r.client.name:"—")}</b><br><small class="muted">${esc(r.client?r.client.phone:"—")}</small></td><td>${esc(r.order?r.order.ref:"—")}</td><td><div class="thumb-text"><span class="mini-thumb">${mediaHTML(r.product||{})}</span><div><b>${esc(r.product?r.product.name:"—")}</b><small>${esc(r.arrival.ref)}</small></div></div></td><td class="t-center">${r.allocation.qty}</td><td class="t-center"><input class="input" type="number" min="0" max="${r.allocation.qty}" step="1" value="${r.picked}" style="width:80px" onchange="savePickup('${a.id}','${r.allocation.orderId}','${r.allocation.productId}',this.value)"></td><td class="t-center"><b>${r.remaining}</b></td><td>${badge(t(PICK_LABEL[r.state]),PICK_TONE[r.state])}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="setPickupAll('${a.id}','${r.allocation.orderId}','${r.allocation.productId}')">${tr("Tout","All")}</button></td></tr>`).join("");
+  const table = rows.map(r=>`<tr><td><b>${esc(r.client?r.client.name:"—")}</b><br><small class="muted">${esc(r.client?r.client.phone:"—")}</small></td><td>${esc(r.order?r.order.ref:"—")}</td><td><div class="thumb-text"><span class="mini-thumb">${mediaHTML(r.product||{})}</span><div><b>${esc(r.product?r.product.name:"—")}</b><small>${esc(r.arrival.ref)}</small></div></div></td><td class="t-center">${r.allocation.qty}</td><td class="t-center"><input class="input" type="number" min="0" max="${r.allocation.qty}" step="1" value="${r.picked}" style="width:80px" onchange="savePickup('${a.id}','${r.allocation.orderId}','${r.allocation.productId}',this.value)"></td><td class="t-center"><b>${r.remaining}</b></td><td>${badge(t(PICK_LABEL[r.state]),PICK_TONE[r.state])}</td><td class="t-right"><button class="btn btn-sm btn-ghost" title="${tr("Historique","History")}" onclick="openPickupHistory('${a.id}','${r.allocation.orderId}','${r.allocation.productId}')">🕘</button><button class="btn btn-sm btn-outline" onclick="setPickupAll('${a.id}','${r.allocation.orderId}','${r.allocation.productId}')">${tr("Tout","All")}</button></td></tr>`).join("");
   const all = arrivalPickupRows(a.id);
   $("#app").innerHTML = shell("admin/pickups", `
     ${pageHead(t("Récupérations"),tr("Suivi des colis récupérés, partiels et non récupérés par client, produit et arrivage.","Track collected, partial and uncollected packages by client, product and arrival."))}
@@ -2673,6 +2673,16 @@ function setPickupAll(arrivalId, orderId, productId){
   const a = db.arrivals.find(x=>x.id===arrivalId); if(!a) return;
   const al = (a.allocations||[]).find(x=>x.orderId===orderId && x.productId===productId); if(!al) return;
   savePickup(arrivalId,orderId,productId,al.qty);
+}
+function openPickupHistory(arrivalId, orderId, productId){
+  const rec = pickupFor(arrivalId,orderId,productId);
+  const a = db.arrivals.find(x=>x.id===arrivalId);
+  const p = productById(productId);
+  const al = a ? (a.allocations||[]).find(x=>x.orderId===orderId && x.productId===productId) : null;
+  const rows = rec && rec.history && rec.history.length ? rec.history.slice().reverse().map(h=>`<div class="pay-line"><span>${esc(fmtDateTime(h.date))} · ${esc(userName(h.by))}</span><b>${h.qty}</b></div>`).join("") : `<p class="small muted">${tr("Aucun historique.","No history.")}</p>`;
+  openModal(tr("Historique de récupération","Pickup history"), `
+    <div class="print-meta"><div><b>${t("Arrivage")} :</b> ${esc(a?a.ref:"—")}</div><div><b>${t("Produit")} :</b> ${esc(p?p.name:"—")}</div><div><b>${t("Client")} :</b> ${esc(rec?clientName(rec.clientId):"—")}</div><div><b>${tr("Quantité arrivée","Arrived quantity")} :</b> ${al?al.qty:0}</div></div>
+    ${rows}`, `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "narrow");
 }
 
 /* =========================================================
@@ -2706,7 +2716,7 @@ function openArrivalWaMessages(arrivalId){
   const a = db.arrivals.find(x=>x.id===arrivalId); if(!a) return;
   const msgs = db.waMessages.filter(m=>m.arrivalId===arrivalId).sort((x,y)=>new Date(y.createdAt)-new Date(x.createdAt));
   const statusBadge = s => s==="sent"?badge(t("Envoyée"),"green"):s==="failed"?badge(t("Échec"),"red"):badge(t("En attente"),"amber");
-  const rows = msgs.map(m=>{ const u=db.users.find(x=>x.id===m.clientId); return `<div class="order-box"><div class="flex between center wrap gap-1"><div><b>${esc(u?u.name:"—")}</b><small class="muted" style="display:block">${esc(m.phone)} · ${esc(fmtDateTime(m.createdAt))}</small></div>${statusBadge(m.status)}</div><p class="small muted" style="white-space:pre-line;margin-top:6px">${esc(m.message)}</p><div class="doc-actions mt-1"><a class="btn btn-sm" style="background:#25D366;color:#053b1c" href="${waTaxLink(m)}" target="_blank" rel="noopener" onclick="toast(tr('WhatsApp ouvert. Marquez la notification comme envoyée après envoi.','WhatsApp opened. Mark the notification as sent after sending.'),'info')">💬 ${t("Ouvrir WhatsApp")}</a><button class="btn btn-sm btn-outline" onclick="setWaStatus('${m.id}','sent');openArrivalWaMessages('${arrivalId}')">✅ ${tr("Marquer envoyée","Mark sent")}</button><button class="btn btn-sm btn-ghost" onclick="setWaStatus('${m.id}','failed');openArrivalWaMessages('${arrivalId}')">⚠️ ${t("Échec")}</button></div></div>`; }).join("");
+  const rows = msgs.map(m=>{ const u=db.users.find(x=>x.id===m.clientId); return `<div class="order-box"><div class="flex between center wrap gap-1"><div><b>${esc(u?u.name:"—")}</b><small class="muted" style="display:block">${esc(m.phone)} · ${esc(fmtDateTime(m.createdAt))}</small></div>${statusBadge(m.status)}</div><p class="small muted" style="white-space:pre-line;margin-top:6px">${esc(m.message)}</p><div class="doc-actions mt-1"><a class="btn btn-sm" style="background:#25D366;color:#053b1c" href="${waTaxLink(m)}" target="_blank" rel="noopener" onclick="toast(tr('WhatsApp ouvert. Marquez la notification comme envoyée après envoi.','WhatsApp opened. Mark the notification as sent after sending.'),'info')">💬 ${m.status==="failed"?tr("Relancer","Retry"):t("Ouvrir WhatsApp")}</a><button class="btn btn-sm btn-outline" onclick="setWaStatus('${m.id}','sent');openArrivalWaMessages('${arrivalId}')">✅ ${tr("Marquer envoyée","Mark sent")}</button><button class="btn btn-sm btn-ghost" onclick="setWaStatus('${m.id}','failed');openArrivalWaMessages('${arrivalId}')">⚠️ ${t("Échec")}</button></div></div>`; }).join("");
   openModal(t("Notifications WhatsApp")+" — "+esc(a.ref), `
     <div class="order-box"><p class="small muted">${tr("L'envoi automatique nécessite une intégration officielle WhatsApp Business. Ici, l'application prépare le message et suit son statut après votre envoi manuel.","Automatic sending requires an official WhatsApp Business integration. Here the app prepares the message and tracks its status after your manual sending.")}</p></div>
     ${msgs.length?rows:`<div class="empty"><span class="big">💬</span><b>${tr("Aucune notification","No notification")}</b><p>${tr("Générez les notifications après le calcul des taxes.","Generate notifications after tax calculation.")}</p></div>`}`,
