@@ -428,6 +428,7 @@ table.data tbody tr:hover{background:#fbfcff}
    ========================================================= */
 
 const LS_DB = "safel_groupage_db_v4";
+const LEGACY_DB_KEYS = ["safel_groupage_db_v1"];
 const LS_SESSION = "safel_groupage_session_v1";
 const LS_CART = "safel_groupage_cart_v4_";
 const LS_LANG = "safel_groupage_lang_v1";
@@ -614,6 +615,7 @@ function orderItemVariant(it){ return it.variant || variantLabelFromSelections(i
 let db = null;
 let session = null;
 let cart = [];
+let legacyImportNotice = null;
 let productPhotoDraft = [];
 let productVariantDraft = [];
 let pvDraft = {productId:null, lines:[]};
@@ -670,6 +672,7 @@ function seedDB(){
   };
   return {
     version:4,
+    migrations:{legacyV1:false},
     users:[
       {id:"usr_admin", name:"Safel Admin", email:"admin@safel.tg", phone:"+228 90 00 00 01", password:"admin123", role:"superadmin", lang:"fr", createdAt:now},
       {id:"usr_client", name:"Awa Diallo", email:"client@safel.tg", phone:"+228 90 00 00 02", password:"client123", role:"client", lang:"fr", createdAt:now},
@@ -732,6 +735,8 @@ function migrate(d){
   d.orders = d.orders || []; d.payments = d.payments || []; d.arrivals = d.arrivals || [];
   d.taxPayments = d.taxPayments || []; d.pickups = d.pickups || []; d.waMessages = d.waMessages || [];
   d.notifications = d.notifications || []; d.logs = d.logs || [];
+  d.migrations = d.migrations || {legacyV1:false};
+  if(typeof d.migrations.legacyV1 !== "boolean") d.migrations.legacyV1 = false;
   d.settings = d.settings || {};
   d.settings.whatsapp = d.settings.whatsapp || "+228 96045369";
   d.settings.appName = d.settings.appName || "SAFEL GROUPAGE";
@@ -761,11 +766,222 @@ function migrate(d){
   });
   return d;
 }
+/* =========================================================
+   REPRISE DE L'ANCIENNE BASE (V3 → V4)
+   Les anciennes données ne doivent jamais être perdues.
+   ========================================================= */
+function legacySelections(product, variant){
+  const selections = {};
+  if(!product || !variant) return selections;
+  const groups = product.variantGroups || [];
+  for(const g of groups){
+    if((g.values||[]).includes(variant)){ selections[g.name] = variant; break; }
+  }
+  if(!Object.keys(selections).length && groups.length===1 && groups[0].values.length) selections[groups[0].name] = variant;
+  return selections;
+}
+function legacyProductByName(products, cycleId, name){
+  const n = String(name||"").trim().toLowerCase();
+  if(!n) return null;
+  return products.find(p=>p.cycleId===cycleId && String(p.name||"").trim().toLowerCase()===n)
+    || products.find(p=>String(p.name||"").trim().toLowerCase()===n)
+    || null;
+}
+function convertLegacyTaxes(old, ctx){
+  const {products, orders, now} = ctx;
+  const arrivals = [], taxPayments = [];
+  (old.taxes||[]).forEach(t=>{
+    const o = orders.find(x=>x.id===t.orderId);
+    if(!o) return;
+    const itemMap = new Map(), allocations = [];
+    (t.lines||[]).forEach(line=>{
+      const qty = Math.max(0, Number(line.qty)||0);
+      const unit = Math.max(0, Number(line.unit)||0);
+      if(!qty) return;
+      let prod = legacyProductByName(products, o.cycleId, line.name);
+      if(!prod){
+        const base = String(line.name||"produit").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^a-z0-9]+/g,"_").replace(/^_+|_+$/g,"").slice(0,32) || "produit";
+        const pid = "prd_legacy_"+base;
+        prod = products.find(p=>p.id===pid);
+        if(!prod){
+          prod = {id:pid,cycleId:o.cycleId,code:"LEGACY",name:line.name||"Produit",description:"Produit repris de l'ancienne version.",category:"Reprise",emoji:"📦",photos:[],photo:"",priceChina:0,priceClient:0,variantGroups:[],available:false,featured:false,hidden:true,custom:["","",""]};
+          products.push(prod);
+        }
+      }
+      let item = itemMap.get(prod.id);
+      if(!item){ item = {productId:prod.id, qtyArrived:0, taxUnit:unit, unallocated:0}; itemMap.set(prod.id,item); }
+      item.qtyArrived += qty;
+      allocations.push({orderId:o.id, clientId:o.clientId, productId:prod.id, qty, taxUnit:unit, amount:qty*unit, name:line.name||prod.name, variant:line.variant||""});
+    });
+    if(!allocations.length) return;
+    const arrivalId = "arr_legacy_"+t.id;
+    arrivals.push({id:arrivalId, cycleId:o.cycleId, ref:"ARR-LEGACY-"+o.ref, arrivalDate:String(t.createdAt||o.createdAt||now).slice(0,10), comment:"Reprise ancienne version", items:Array.from(itemMap.values()), allocations, legacy:true, createdAt:t.createdAt||now, recalculatedAt:now});
+    const total = sum(allocations,a=>a.amount);
+    if(t.paid && total>0){
+      taxPayments.push({id:"txp_legacy_"+t.id, arrivalId, clientId:o.clientId, amount:total, method:"Espèces", date:String(t.createdAt||o.createdAt||now).slice(0,10), reference:"REPRISE V3", note:"Ancienne version", createdAt:t.createdAt||now});
+    }
+  });
+  return {arrivals, taxPayments};
+}
+function convertLegacyDB(old){
+  const now = nowISO();
+  const oldUsers = Array.isArray(old.users) ? old.users : [];
+  const users = oldUsers.map(u=>({...u, email:u.email||"", phone:u.phone||"", role:u.role||"client", lang:u.lang||"fr", createdAt:u.createdAt||now}));
+  const oldCols = (old.settings && Array.isArray(old.settings.columns) && old.settings.columns.length===3) ? old.settings.columns : ["Colonne 1","Colonne 2","Colonne 3"];
+  const cycles = (Array.isArray(old.cycles)?old.cycles:[]).map(c=>({...c, description:c.description||"", archived:!!c.archived, customCols:oldCols.map((name,i)=>({name:String(name||("Colonne "+(i+1))),values:{}})), createdAt:c.createdAt||now}));
+  const products = (Array.isArray(old.products)?old.products:[]).map((p,idx)=>{
+    let photos = Array.isArray(p.photos) ? p.photos.filter(Boolean) : [];
+    if(!photos.length && p.photo) photos = [p.photo];
+    let groups = Array.isArray(p.variantGroups) ? p.variantGroups : [];
+    if(!groups.length && Array.isArray(p.variants) && p.variants.length) groups = [{name:"Variante",values:p.variants.filter(Boolean)}];
+    return {...p, code:p.code||("PRD-"+String(idx+1).padStart(3,"0")), photos:photos.slice(0,3), photo:"", variantGroups:groups, hidden:typeof p.hidden==="boolean"?p.hidden:false, available:typeof p.available==="boolean"?p.available:true, featured:!!p.featured, priceChina:Number(p.priceChina)||0, priceClient:Number(p.priceClient)||0, custom:Array.isArray(p.custom)?p.custom.slice(0,3):["","",""]};
+  });
+  // Valeurs des colonnes personnalisées de l'ancienne version.
+  cycles.forEach(c=>{
+    c.customCols.forEach((col,i)=>{
+      products.filter(p=>p.cycleId===c.id).forEach(p=>{ if(p.custom && p.custom[i]) col.values[p.id] = p.custom[i]; });
+    });
+  });
+  const orders = (Array.isArray(old.orders)?old.orders:[]).map(o=>{
+    const u = users.find(x=>x.id===o.clientId);
+    const items = (o.items||[]).map(it=>{
+      const prod = products.find(p=>p.id===it.productId) || products.find(p=>p.name===it.name) || null;
+      const selections = it.selections && typeof it.selections==="object" ? it.selections : legacySelections(prod, it.variant||"");
+      return {...it, code:it.code||(prod?prod.code:""), name:it.name||(prod?prod.name:"—"), selections, variant:it.variant||variantLabelFromSelections(selections), qty:Number(it.qty)||0, priceClient:Number(it.priceClient)||0, priceChina:Number(it.priceChina)||0, emoji:it.emoji||(prod?prod.emoji:"📦")};
+    });
+    const total = Number(o.total) || sum(items,it=>it.priceClient*it.qty);
+    return {...o, clientName:o.clientName||(u?u.name:""), clientPhone:o.clientPhone||(u?u.phone:""), items, total, cancelled:typeof o.cancelled==="boolean"?o.cancelled:o.status==="Annulée", createdAt:o.createdAt||now};
+  });
+  const payments = (Array.isArray(old.payments)?old.payments:[]).map(p=>{
+    const amount = Number(p.amount)||0;
+    const type = p.type || ((p.method==="Remboursement" || amount<0) ? "refund" : "payment");
+    const method = PAY_METHODS.includes(p.method) ? p.method : "Espèces";
+    return {...p, amount:type==="refund"?-Math.abs(amount):amount, method, type, date:p.date||todayISO(), createdAt:p.createdAt||now};
+  });
+  const taxData = convertLegacyTaxes(old, {products, orders, now});
+  const logs = (Array.isArray(old.logs)?old.logs:[]).map(l=>({...l, oldValue:l.oldValue||"", newValue:l.newValue||"", date:l.date||now}));
+  logs.unshift({id:uid("log"), userId:null, action:tr("Reprise de l'ancienne base V3","Legacy V3 database restored"), oldValue:"", newValue:(users.length+" "+tr("compte(s)","account(s)")+" · "+orders.length+" "+tr("commande(s)","order(s)")), date:now});
+  const settings = {
+    whatsapp:(old.settings&&old.settings.whatsapp)||"+228 96045369",
+    appName:(old.settings&&old.settings.appName)||"SAFEL GROUPAGE",
+    domain:"safelgroupage.com",
+    defaultLang:"fr",
+    permissions:JSON.parse(JSON.stringify(DEFAULT_PERMISSIONS))
+  };
+  const migrations = {legacyV1:true, legacyImportedAt:now, legacyImportMode:"replace", legacyImportInfo:{users:users.length, orders:orders.length, payments:payments.length, products:products.length, cycles:cycles.length, taxes:taxData.taxPayments.length}};
+  return migrate({
+    version:4, users, cycles, products, orders, payments,
+    arrivals:taxData.arrivals, taxPayments:taxData.taxPayments,
+    pickups:[], waMessages:[],
+    notifications:(Array.isArray(old.notifications)?old.notifications:[]).map(n=>({...n,type:n.type||"info",link:n.link||"",date:n.date||now,read:!!n.read})),
+    logs, legacyPurchases:Array.isArray(old.purchases)?old.purchases:[], settings, migrations
+  });
+}
+function isPristineSeed(d){
+  if(!d || d.version!==4 || (d.migrations && d.migrations.legacyV1)) return false;
+  const s = seedDB();
+  const ids = arr => arr.map(x=>x.id).sort().join("|");
+  if(d.users.length!==s.users.length || ids(d.users)!==ids(s.users)) return false;
+  if(d.cycles.length!==s.cycles.length || ids(d.cycles)!==ids(s.cycles)) return false;
+  if(d.products.length!==s.products.length || ids(d.products)!==ids(s.products)) return false;
+  if(d.orders.length!==s.orders.length || ids(d.orders)!==ids(s.orders)) return false;
+  if(d.payments.length!==s.payments.length || ids(d.payments)!==ids(s.payments)) return false;
+  if(d.arrivals.length!==s.arrivals.length || ids(d.arrivals)!==ids(s.arrivals)) return false;
+  const usersOk = d.users.every(u=>{ const x=s.users.find(y=>y.id===u.id); return x && u.password===x.password && u.name===x.name && u.email===x.email && u.phone===x.phone; });
+  if(!usersOk) return false;
+  const productsOk = d.products.every(p=>{ const x=s.products.find(y=>y.id===p.id); return x && p.name===x.name && p.code===x.code && Number(p.priceClient)===Number(x.priceClient) && Number(p.priceChina)===Number(x.priceChina) && (Array.isArray(p.photos)?p.photos.length:0)===0; });
+  if(!productsOk) return false;
+  return d.orders.every(o=>{ const x=s.orders.find(y=>y.id===o.id); return x && o.ref===x.ref && Number(o.total)===Number(x.total); });
+}
+function mergeLegacyV1(current, old){
+  const legacy = convertLegacyDB(old);
+  if(isPristineSeed(current)){
+    legacy.migrations.legacyImportMode = "replace";
+    return legacy;
+  }
+  const merged = JSON.parse(JSON.stringify(current));
+  merged.migrations = merged.migrations || {};
+  if(merged.migrations.legacyV1) return merged;
+  const seed = seedDB();
+  const info = {users:0, orders:0, payments:0, products:0, cycles:0, taxes:0, notifications:0};
+  // Comptes : ajout des comptes absents et récupération des identifiants modifiés dans l'ancienne version.
+  legacy.users.forEach(lu=>{
+    const ex = merged.users.find(u=>u.id===lu.id);
+    if(!ex){ merged.users.push(lu); info.users++; return; }
+    const seedUser = seed.users.find(u=>u.id===ex.id);
+    if(seedUser && ex.password===seedUser.password && lu.password && lu.password!==ex.password){
+      Object.assign(ex,{...lu, id:ex.id, lang:ex.lang||lu.lang});
+      info.users++;
+    }
+  });
+  // Cycles et produits : si la version actuelle est encore celle de démonstration, on récupère les anciennes fiches.
+  legacy.cycles.forEach(lc=>{
+    const ex = merged.cycles.find(c=>c.id===lc.id);
+    if(!ex){ merged.cycles.push(lc); info.cycles++; return; }
+    const seedCycle = seed.cycles.find(c=>c.id===ex.id);
+    if(seedCycle && ex.name===seedCycle.name){
+      Object.assign(ex,{...lc, id:ex.id, description:lc.description||ex.description, archived:ex.archived||lc.archived, customCols:lc.customCols&&lc.customCols.length?lc.customCols:ex.customCols});
+      info.cycles++;
+    }
+  });
+  legacy.products.forEach(lp=>{
+    const ex = merged.products.find(p=>p.id===lp.id);
+    if(!ex){ merged.products.push(lp); info.products++; return; }
+    const seedProduct = seed.products.find(p=>p.id===ex.id);
+    if(seedProduct && ex.name===seedProduct.name && ex.code===seedProduct.code && Number(ex.priceClient)===Number(seedProduct.priceClient) && Number(ex.priceChina)===Number(seedProduct.priceChina) && (!ex.photos || ex.photos.length===0)){
+      Object.assign(ex,{...lp, id:ex.id});
+      info.products++;
+    }
+  });
+  legacy.orders.forEach(lo=>{
+    if(!merged.orders.some(o=>o.id===lo.id || o.ref===lo.ref)){ merged.orders.push(lo); info.orders++; }
+  });
+  legacy.payments.forEach(lp=>{ if(!merged.payments.some(p=>p.id===lp.id)){ merged.payments.push(lp); info.payments++; } });
+  legacy.arrivals.forEach(la=>{ if(!merged.arrivals.some(a=>a.id===la.id)){ merged.arrivals.push(la); info.taxes++; } });
+  legacy.taxPayments.forEach(tp=>{ if(!merged.taxPayments.some(p=>p.id===tp.id)) merged.taxPayments.push(tp); });
+  legacy.notifications.forEach(n=>{ if(!merged.notifications.some(x=>x.id===n.id)){ merged.notifications.push(n); info.notifications++; } });
+  legacy.logs.forEach(l=>{ if(!merged.logs.some(x=>x.id===l.id)) merged.logs.push(l); });
+  const legacyPurchases = Array.isArray(merged.legacyPurchases) ? merged.legacyPurchases : [];
+  (legacy.legacyPurchases||[]).forEach(p=>{ if(!legacyPurchases.some(x=>x.id===p.id)) legacyPurchases.push(p); });
+  merged.legacyPurchases = legacyPurchases;
+  merged.migrations.legacyV1 = true;
+  merged.migrations.legacyImportedAt = nowISO();
+  merged.migrations.legacyImportMode = "merge";
+  merged.migrations.legacyImportInfo = info;
+  merged.logs.unshift({id:uid("log"), userId:null, action:tr("Reprise de l'ancienne base V3","Legacy V3 database restored"), oldValue:"", newValue:(info.users+" "+tr("compte(s)","account(s)")+" · "+info.orders+" "+tr("commande(s)","order(s)")), date:nowISO()});
+  return migrate(merged);
+}
+function importLegacyFromStorage(){
+  const raw = localStorage.getItem(LEGACY_DB_KEYS[0]);
+  if(!raw) return null;
+  try{
+    const old = JSON.parse(raw);
+    if(!old || !Array.isArray(old.users) || !Array.isArray(old.cycles)) return null;
+    return old;
+  }catch(e){ return null; }
+}
 function loadDB(){
+  let current = null, legacy = null;
   try{
     const raw = localStorage.getItem(LS_DB);
-    if(raw){ const parsed = JSON.parse(raw); if(parsed && parsed.users && parsed.cycles) return migrate(parsed); }
+    if(raw){ const parsed = JSON.parse(raw); if(parsed && parsed.users && parsed.cycles) current = migrate(parsed); }
   }catch(e){ console.warn("Lecture locale impossible", e); }
+  try{ legacy = importLegacyFromStorage(); }catch(e){}
+  if(current){
+    if(legacy && !current.migrations.legacyV1){
+      const merged = mergeLegacyV1(current, legacy);
+      try{ localStorage.setItem(LS_DB, JSON.stringify(merged)); }catch(e){}
+      legacyImportNotice = merged.migrations.legacyImportInfo || {};
+      return merged;
+    }
+    return current;
+  }
+  if(legacy){
+    const migrated = convertLegacyDB(legacy);
+    try{ localStorage.setItem(LS_DB, JSON.stringify(migrated)); }catch(e){}
+    legacyImportNotice = migrated.migrations.legacyImportInfo || {};
+    return migrated;
+  }
   const fresh = seedDB();
   try{ localStorage.setItem(LS_DB, JSON.stringify(fresh)); }catch(e){}
   return fresh;
@@ -785,6 +1001,35 @@ function loadCart(){
   cart = cart.filter(ci=>ci && ci.productId && ci.qty>0 && productById(ci.productId));
 }
 function saveCart(){ try{ localStorage.setItem(cartKey(), JSON.stringify(cart)); }catch(e){} }
+function migrateLegacyCarts(){
+  if(!db || !db.migrations || db.migrations.cartsMigrated) return;
+  const old = importLegacyFromStorage();
+  if(old && Array.isArray(old.users)){
+    old.users.forEach(ou=>{
+      const nu = db.users.find(u=>u.id===ou.id)
+        || db.users.find(u=>u.email && ou.email && String(u.email).toLowerCase()===String(ou.email).toLowerCase())
+        || db.users.find(u=>u.phone && ou.phone && normPhone(u.phone)===normPhone(ou.phone));
+      if(!nu) return;
+      const oldKey = "safel_groupage_cart_"+ou.id;
+      const newKey = LS_CART+nu.id;
+      if(localStorage.getItem(newKey)) return;
+      const raw = localStorage.getItem(oldKey);
+      if(!raw) return;
+      try{
+        const lines = JSON.parse(raw);
+        if(!Array.isArray(lines)) return;
+        const converted = lines.map(ci=>{
+          const p = productById(ci.productId);
+          if(!p) return null;
+          return {productId:p.id, selections:ci.selections||legacySelections(p,ci.variant||""), qty:Math.max(1,Math.min(99,parseInt(ci.qty,10)||1))};
+        }).filter(Boolean);
+        if(converted.length) localStorage.setItem(newKey, JSON.stringify(converted));
+      }catch(e){}
+    });
+  }
+  db.migrations.cartsMigrated = true;
+  saveDB();
+}
 
 /* ---------- Auth ---------- */
 function defaultRoute(u){ return u && u.role !== "client" ? "admin/dashboard" : "home"; }
@@ -1154,7 +1399,7 @@ function taxDocFor(arrivalId, clientId){
     const p = productById(al.productId);
     let line = map.get(al.productId);
     if(!line){
-      line = {productId:al.productId, name:p?p.name:"—", emoji:p?p.emoji:"📦", photo:(p&&productPhotos(p)[0])||"", qty:0, taxUnit:al.taxUnit, amount:0, orders:new Set()};
+      line = {productId:al.productId, name:p?p.name:(al.name||"—"), emoji:p?p.emoji:"📦", photo:(p&&productPhotos(p)[0])||"", qty:0, taxUnit:al.taxUnit, amount:0, orders:new Set()};
       map.set(al.productId,line);
     }
     line.qty += al.qty; line.amount += al.amount;
@@ -1567,7 +1812,7 @@ function openClientOrder(orderId){
   const pays = db.payments.filter(p=>p.orderId===o.id).sort((a,b)=>new Date(a.date)-new Date(b.date));
   const taxHTML = taxRows.length ? `<div class="order-box"><div class="flex between center wrap gap-1"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><b>${money(sum(taxRows,r=>r.amount))}</b></div>
       <table class="data" style="margin-top:6px"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Taxe unitaire")}</th><th class="t-right">${t("Total")}</th></tr></thead><tbody>
-      ${taxRows.map(r=>`<tr><td class="small">${esc(r.arrival.ref)}<br><small class="muted">${fmtDate(r.arrival.arrivalDate)}</small></td><td>${esc(r.product?r.product.name:"—")}</td><td class="t-center">${r.qty}</td><td class="t-right">${money(r.taxUnit)}</td><td class="t-right">${money(r.amount)}</td></tr>`).join("")}
+      ${taxRows.map(r=>`<tr><td class="small">${esc(r.arrival.ref)}<br><small class="muted">${fmtDate(r.arrival.arrivalDate)}</small></td><td>${esc(r.product?r.product.name:(r.name||"—"))}</td><td class="t-center">${r.qty}</td><td class="t-right">${money(r.taxUnit)}</td><td class="t-right">${money(r.amount)}</td></tr>`).join("")}
       </tbody></table><p class="small muted mt-1">${tr("Le paiement des taxes est indépendant du paiement de la commande.","Tax payment is independent from order payment.")}</p></div>` : `<div class="order-box"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><p class="small muted">${tr("Les taxes seront disponibles après l'arrivée de vos produits.","Taxes will be available after your products arrive.")}</p></div>`;
   openModal(`${tr("Commande","Order")} ${esc(o.ref)}`, `
     <div class="flex between center wrap gap-2 mb-2">
@@ -2271,7 +2516,7 @@ function openAdminOrder(id){
   const items = o.items.map(it=>{ const pp=productById(it.productId); const ph=it.photo||(pp?productPhotos(pp)[0]||"":""); return `<tr><td><div class="thumb-text"><span class="mini-thumb">${ph?`<img src="${esc(ph)}" alt="">`:esc(it.emoji||"📦")}</span><div><b>${esc(it.name)}</b><small>${esc(orderItemVariant(it))}</small></div></div></td><td class="t-center">${it.qty}</td><td class="t-right">${money(it.priceClient)}</td>${canSeeCosts()?`<td class="t-right small muted">${money(it.priceChina)}</td>`:""}<td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td></tr>`; }).join("");
   const pays = db.payments.filter(p=>p.orderId===o.id).sort((a,b)=>new Date(a.date)-new Date(b.date));
   const taxRows = orderTaxAllocations(o.id);
-  const taxBlock = taxRows.length ? `<div class="order-box"><div class="flex between center wrap gap-1"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><b>${money(sum(taxRows,r=>r.amount))}</b></div><table class="data admin-tax-items" style="margin-top:6px"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Taxe unitaire")}</th><th class="t-right">${t("Total")}</th></tr></thead><tbody>${taxRows.map(r=>`<tr><td class="small">${esc(r.arrival.ref)}</td><td>${esc(r.product?r.product.name:"—")}</td><td class="t-center">${r.qty}</td><td class="t-right">${money(r.taxUnit)}</td><td class="t-right">${money(r.amount)}</td></tr>`).join("")}</tbody></table><div class="doc-actions mt-1"><a class="btn btn-sm btn-outline" href="#/admin/taxes" onclick="closeModal();ui.taxArrival='${taxRows[0]?taxRows[0].arrival.id:""}'">${tr("Gérer les taxes","Manage taxes")}</a></div></div>` : `<div class="order-box"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><p class="small muted">${tr("Aucune allocation de taxe pour cette commande. Les taxes sont générées depuis un arrivage.","No tax allocation for this order. Taxes are generated from an arrival.")}</p></div>`;
+  const taxBlock = taxRows.length ? `<div class="order-box"><div class="flex between center wrap gap-1"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><b>${money(sum(taxRows,r=>r.amount))}</b></div><table class="data admin-tax-items" style="margin-top:6px"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Taxe unitaire")}</th><th class="t-right">${t("Total")}</th></tr></thead><tbody>${taxRows.map(r=>`<tr><td class="small">${esc(r.arrival.ref)}</td><td>${esc(r.product?r.product.name:(r.name||"—"))}</td><td class="t-center">${r.qty}</td><td class="t-right">${money(r.taxUnit)}</td><td class="t-right">${money(r.amount)}</td></tr>`).join("")}</tbody></table><div class="doc-actions mt-1"><a class="btn btn-sm btn-outline" href="#/admin/taxes" onclick="closeModal();ui.taxArrival='${taxRows[0]?taxRows[0].arrival.id:""}'">${tr("Gérer les taxes","Manage taxes")}</a></div></div>` : `<div class="order-box"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><p class="small muted">${tr("Aucune allocation de taxe pour cette commande. Les taxes sont générées depuis un arrivage.","No tax allocation for this order. Taxes are generated from an arrival.")}</p></div>`;
   openModal(`${tr("Commande","Order")} ${esc(o.ref)}`, `
     <div class="flex between center wrap gap-2 mb-2"><div><div class="muted small">${esc(fmtDateTime(o.createdAt))} · ${esc(cycleName(o.cycleId))}</div><h2 style="font-size:21px;margin-top:2px">${money(o.total)}</h2><div class="small muted">${esc(o.clientName||clientName(o.clientId))} · ${esc(o.clientPhone||"—")}</div></div><div style="text-align:right">${isCancelled(o)?badge(t("Annulée"),"gray"):""} ${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}<div class="mt-1 small muted">${t("Solde restant")} : <b style="color:var(--red)">${money(orderBalance(o))}</b></div></div></div>
     <div class="table-wrap"><table class="data admin-order-items"><thead><tr><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix client")}</th>${canSeeCosts()?`<th class="t-right">${t("Prix Chine (interne)")}</th>`:""}<th class="t-right">${t("Sous-total")}</th></tr></thead><tbody>${items}</tbody></table></div>
@@ -2407,13 +2652,20 @@ function eligibleQtyForProduct(cycleId, productId){
 function recalcCycleTaxes(cycleId, opts={}){
   const cycle = db.cycles.find(c=>c.id===cycleId);
   if(!cycle) return;
-  const arrivals = db.arrivals.filter(a=>a.cycleId===cycleId).sort((a,b)=>{
+  const cycleArrivals = db.arrivals.filter(a=>a.cycleId===cycleId);
+  const legacyArrivals = cycleArrivals.filter(a=>a.legacy);
+  const arrivals = cycleArrivals.filter(a=>!a.legacy).sort((a,b)=>{
     const da = String(a.arrivalDate||""), dbd = String(b.arrivalDate||"");
     return da===dbd ? String(a.createdAt||"").localeCompare(String(b.createdAt||"")) : da.localeCompare(dbd);
   });
   const eligible = db.orders.filter(o=>o.cycleId===cycleId && isEligible(o)).sort((a,b)=>new Date(a.createdAt)-new Date(b.createdAt));
   const allocated = new Map();
-  const before = arrivals.map(a=>sum(a.allocations||[],al=>al.amount));
+  // Les taxes reprises de l'ancienne version restent intactes et comptent dans les quantités déjà taxées.
+  legacyArrivals.forEach(a=>(a.allocations||[]).forEach(al=>{
+    const key = al.orderId+"|"+al.productId;
+    allocated.set(key, (allocated.get(key)||0) + (Number(al.qty)||0));
+  }));
+  const before = cycleArrivals.map(a=>sum(a.allocations||[],al=>al.amount));
   arrivals.forEach(a=>{
     a.allocations = [];
     (a.items||[]).forEach(item=>{
@@ -2436,18 +2688,18 @@ function recalcCycleTaxes(cycleId, opts={}){
   });
   // Conserver les récupérations uniquement pour des allocations existantes, et les plafonner.
   const valid = new Set();
-  arrivals.forEach(a=>(a.allocations||[]).forEach(al=>valid.add(pickupKey(a.id,al.orderId,al.productId))));
+  cycleArrivals.forEach(a=>(a.allocations||[]).forEach(al=>valid.add(pickupKey(a.id,al.orderId,al.productId))));
   db.pickups = (db.pickups||[]).filter(p=>valid.has(pickupKey(p.arrivalId,p.orderId,p.productId)));
   db.pickups.forEach(p=>{
-    const a = arrivals.find(x=>x.id===p.arrivalId);
+    const a = cycleArrivals.find(x=>x.id===p.arrivalId);
     const al = a ? (a.allocations||[]).find(x=>x.orderId===p.orderId && x.productId===p.productId) : null;
     if(al) p.qtyPicked = Math.max(0, Math.min(Number(p.qtyPicked)||0, al.qty));
   });
   // Nettoyer les messages WhatsApp en attente qui ne correspondent plus à une taxe.
   const validWa = new Set();
-  arrivals.forEach(a=>(a.allocations||[]).forEach(al=>validWa.add(a.id+"|"+al.clientId)));
+  cycleArrivals.forEach(a=>(a.allocations||[]).forEach(al=>validWa.add(a.id+"|"+al.clientId)));
   db.waMessages = (db.waMessages||[]).filter(m=>m.status!=="pending" || validWa.has(m.arrivalId+"|"+m.clientId));
-  const after = arrivals.map(a=>sum(a.allocations||[],al=>al.amount));
+  const after = cycleArrivals.map(a=>sum(a.allocations||[],al=>al.amount));
   if(opts.log !== false){
     const oldTotal = sum(before,x=>x), newTotal = sum(after,x=>x);
     logAction(tr("Recalcul des taxes du cycle","Cycle tax recalculation")+" : "+cycle.name, money(oldTotal), money(newTotal));
@@ -2473,11 +2725,11 @@ function viewArrivals(){
   const cards = arrivals.map(a=>{
     const tax = arrivalTaxTotal(a), paidTax = sum(db.users.filter(u=>u.role==="client").map(u=>taxPaidFor(a.id,u.id)),x=>x);
     return `<div class="card card-pad">
-      <div class="flex between center wrap gap-1"><div><div class="muted small">${esc(fmtDate(a.arrivalDate))} · ${esc(cycleName(a.cycleId))}</div><h3 style="font-size:17px;margin-top:2px">${esc(a.ref)}</h3></div>${badge((a.items||[]).length+" "+tr("produit(s)","product(s)"),"navy")}</div>
+      <div class="flex between center wrap gap-1"><div><div class="muted small">${esc(fmtDate(a.arrivalDate))} · ${esc(cycleName(a.cycleId))}</div><h3 style="font-size:17px;margin-top:2px">${esc(a.ref)} ${a.legacy?badge(tr("Reprise V3","V3 import"),"blue"):""}</h3></div>${badge((a.items||[]).length+" "+tr("produit(s)","product(s)"),"navy")}</div>
       <p class="small muted mt-1">${esc(a.comment||"—")}</p>
       <div class="grid-3 mt-2" style="gap:8px"><div class="order-box" style="margin:0;padding:9px"><div class="muted small">${tr("Quantité allouée","Allocated qty")}</div><b>${arrivalAllocatedQty(a)}</b></div><div class="order-box" style="margin:0;padding:9px"><div class="muted small">${tr("Non allouée","Unallocated")}</div><b style="color:${arrivalUnallocatedQty(a)>0?"var(--amber)":"inherit"}">${arrivalUnallocatedQty(a)}</b></div><div class="order-box" style="margin:0;padding:9px"><div class="muted small">${t("Total taxes")}</div><b>${money(tax)}</b></div></div>
       <div class="flex between center mt-1"><span class="small muted">${tr("Taxes encaissées","Taxes collected")}</span><b style="color:var(--green)">${money(paidTax)}</b></div>
-      <div class="doc-actions mt-2"><button class="btn btn-sm btn-outline" onclick="openArrivalDetail('${a.id}')">${t("Détails")}</button><button class="btn btn-sm btn-outline" onclick="openArrivalForm('${a.id}')">✏️</button><button class="btn btn-sm btn-outline" onclick="printArrivalTaxes('${a.id}')">📄 PDF</button><button class="btn btn-sm btn-ghost" onclick="openArrivalWaMessages('${a.id}')">💬</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteArrival('${a.id}')">🗑</button></div>
+      <div class="doc-actions mt-2"><button class="btn btn-sm btn-outline" onclick="openArrivalDetail('${a.id}')">${t("Détails")}</button>${a.legacy?"":`<button class="btn btn-sm btn-outline" onclick="openArrivalForm('${a.id}')">✏️</button>`}<button class="btn btn-sm btn-outline" onclick="printArrivalTaxes('${a.id}')">📄 PDF</button><button class="btn btn-sm btn-ghost" onclick="openArrivalWaMessages('${a.id}')">💬</button>${a.legacy?"":`<button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteArrival('${a.id}')">🗑</button>`}</div>
     </div>`;
   }).join("");
   $("#app").innerHTML = shell("admin/arrivals", `
@@ -2549,12 +2801,12 @@ function openArrivalDetail(id){
   const a = db.arrivals.find(x=>x.id===id); if(!a) return;
   const docs = arrivalTaxDocs(id);
   const tax = sum(docs,d=>d.total), paid = sum(docs,d=>d.paid);
-  const allocRows = (a.allocations||[]).map(al=>{ const p=productById(al.productId), o=db.orders.find(x=>x.id===al.orderId), u=db.users.find(x=>x.id===al.clientId); return `<tr><td>${esc(u?u.name:"—")}</td><td>${esc(o?o.ref:"—")}</td><td>${esc(p?p.name:"—")}</td><td class="t-center">${al.qty}</td><td class="t-right">${money(al.taxUnit)}</td><td class="t-right">${money(al.amount)}</td></tr>`; }).join("");
+  const allocRows = (a.allocations||[]).map(al=>{ const p=productById(al.productId), o=db.orders.find(x=>x.id===al.orderId), u=db.users.find(x=>x.id===al.clientId); return `<tr><td>${esc(u?u.name:"—")}</td><td>${esc(o?o.ref:"—")}</td><td>${esc(p?p.name:(al.name||"—"))}</td><td class="t-center">${al.qty}</td><td class="t-right">${money(al.taxUnit)}</td><td class="t-right">${money(al.amount)}</td></tr>`; }).join("");
   openModal(`${tr("Arrivage","Arrival")} ${esc(a.ref)}`, `
     <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycleName(a.cycleId))}</div><div><b>${t("Date d'arrivée")} :</b> ${esc(fmtDate(a.arrivalDate))}</div><div><b>${tr("Produits","Products")} :</b> ${(a.items||[]).length}</div><div><b>${t("Total taxes")} :</b> ${money(tax)}</div><div><b>${tr("Taxes encaissées","Taxes collected")} :</b> ${money(paid)}</div><div><b>${tr("Non alloué","Unallocated")} :</b> ${arrivalUnallocatedQty(a)}</div></div>
     <div class="section-title">📦 ${tr("Produits arrivés","Arrived products")}</div><div class="table-wrap"><table class="data"><thead><tr><th>${t("Produit")}</th><th class="t-center">${t("Quantité arrivée")}</th><th class="t-center">${tr("Allouée","Allocated")}</th><th class="t-center">${tr("Non allouée","Unallocated")}</th><th class="t-right">${t("Taxe unitaire")}</th></tr></thead><tbody>${(a.items||[]).map(it=>{ const p=productById(it.productId); return `<tr><td>${esc(p?p.name:"—")}</td><td class="t-center">${it.qtyArrived}</td><td class="t-center">${sum((a.allocations||[]).filter(al=>al.productId===it.productId),al=>al.qty)}</td><td class="t-center" style="color:${it.unallocated>0?"var(--amber)":"inherit"}">${it.unallocated||0}</td><td class="t-right">${money(it.taxUnit)}</td></tr>`; }).join("")}</tbody></table></div>
     <div class="section-title">👥 ${tr("Allocations clients","Client allocations")} <span class="badge b-navy">${(a.allocations||[]).length}</span></div><div class="table-wrap"><table class="data"><thead><tr><th>${t("Client")}</th><th>${t("Commande")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Taxe unitaire")}</th><th class="t-right">${t("Total")}</th></tr></thead><tbody>${allocRows||`<tr><td colspan="6" class="muted small">${tr("Aucune allocation éligible.","No eligible allocation.")}</td></tr>`}</tbody></table></div>
-    <div class="doc-actions mt-2"><button class="btn btn-sm btn-outline" onclick="printArrivalTaxes('${a.id}')">📄 ${t("PDF global")}</button><button class="btn btn-sm btn-outline" onclick="openArrivalWaMessages('${a.id}')">💬 ${t("Notifications WhatsApp")}</button><button class="btn btn-sm btn-outline" onclick="closeModal();openArrivalForm('${a.id}')">✏️ ${t("Modifier")}</button></div>`,
+    <div class="doc-actions mt-2"><button class="btn btn-sm btn-outline" onclick="printArrivalTaxes('${a.id}')">📄 ${t("PDF global")}</button><button class="btn btn-sm btn-outline" onclick="openArrivalWaMessages('${a.id}')">💬 ${t("Notifications WhatsApp")}</button>${a.legacy?"":`<button class="btn btn-sm btn-outline" onclick="closeModal();openArrivalForm('${a.id}')">✏️ ${t("Modifier")}</button>`}</div>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "wide");
 }
 function arrivalTaxDocs(arrivalId){
@@ -2952,6 +3204,14 @@ function viewHistory(){
 function viewSettings(){
   const size = (JSON.stringify(db).length/1024).toFixed(1);
   const logs = db.logs.slice(0,25).map(l=>`<div class="log-item"><span>${esc(l.action)}</span><span class="muted nowrap">${esc(userName(l.userId))} · ${esc(fmtDateTime(l.date))}</span></div>`).join("");
+  const hasLegacy = !!localStorage.getItem(LEGACY_DB_KEYS[0]);
+  const legacyInfo = db.migrations && db.migrations.legacyImportInfo ? db.migrations.legacyImportInfo : null;
+  const legacyBlock = (db.migrations && db.migrations.legacyV1 && db.migrations.legacyImportMode!=="dismissed")
+    ? `<p class="small muted">${tr("Ancienne base importée","Previous database imported")}${db.migrations.legacyImportedAt?" "+tr("le","on")+" "+esc(fmtDateTime(db.migrations.legacyImportedAt)):""} (${esc(db.migrations.legacyImportMode||"auto")}).</p>
+       ${legacyInfo?`<div class="pay-line"><span>${tr("Comptes repris","Accounts restored")}</span><b>${legacyInfo.users||0}</b></div><div class="pay-line"><span>${tr("Commandes reprises","Orders restored")}</span><b>${legacyInfo.orders||0}</b></div><div class="pay-line"><span>${tr("Paiements repris","Payments restored")}</span><b>${legacyInfo.payments||0}</b></div><div class="pay-line"><span>${tr("Taxes reprises","Taxes restored")}</span><b>${legacyInfo.taxes||0}</b></div>`:""}
+       ${db.legacyPurchases&&db.legacyPurchases.length?`<p class="help">${db.legacyPurchases.length} ${tr("ancien(s) achat(s) fournisseur conservé(s) en archive, non affiché(s) dans le menu V4.","old supplier purchase(s) kept in archive, not displayed in the V4 menu.")}</p>`:""}`
+    : `<p class="small muted">${db.migrations && db.migrations.legacyImportMode==="dismissed"?tr("La démonstration a été réinitialisée ; l'ancienne base n'est pas réimportée automatiquement.","The demo was reset; the previous database is not reimported automatically."):tr("Aucune ancienne base n'a été importée sur cet appareil. Les données restent dans le navigateur et peuvent être exportées en JSON.","No previous database has been imported on this device. Data stays in the browser and can be exported as JSON.")}</p>
+       ${hasLegacy?`<p class="help">${tr("Une ancienne base V3 est détectée sur cet appareil.","An old V3 database was detected on this device.")}</p><button class="btn btn-sm btn-outline" onclick="importLegacyNow()">♻️ ${tr("Importer l'ancienne base","Import previous database")}</button>`:""}`;
   $("#app").innerHTML = shell("admin/settings", `
     ${pageHead(t("Paramètres"),tr("Configuration générale, sauvegardes et journal d'activité.","General configuration, backups and activity log."))}
     <div class="grid-2"><div>
@@ -2967,6 +3227,7 @@ function viewSettings(){
       <div class="settings-sec"><h3>📦 ${tr("Données de l'application","Application data")}</h3>
         <div class="pay-line"><span>${t("Clients")}</span><b>${db.users.filter(u=>u.role==="client").length}</b></div><div class="pay-line"><span>${t("Cycles")}</span><b>${db.cycles.length}</b></div><div class="pay-line"><span>${t("Produits")}</span><b>${db.products.length}</b></div><div class="pay-line"><span>${t("Commandes")}</span><b>${db.orders.length}</b></div><div class="pay-line"><span>${t("Paiements")}</span><b>${db.payments.length}</b></div><div class="pay-line"><span>${t("Arrivages")}</span><b>${db.arrivals.length}</b></div><div class="pay-line"><span>${t("Taxes clients")}</span><b>${db.taxPayments.length} ${tr("paiement(s)","payment(s)")}</b></div><div class="pay-line"><span>${t("Récupérations")}</span><b>${db.pickups.length}</b></div><div class="pay-line"><span>${tr("Espace utilisé","Space used")}</span><b>${size} Ko</b></div>
       </div>
+      <div class="settings-sec"><h3>♻️ ${tr("Reprise des données","Data recovery")}</h3>${legacyBlock}</div>
       <div class="settings-sec"><h3>📝 ${tr("Journal d'activité","Activity log")}</h3>${logs||`<p class="small muted">${tr("Aucune action enregistrée.","No action recorded.")}</p>`}<a class="small" href="#/admin/history">${t("Tout voir")} →</a></div>
       <div class="settings-sec"><h3>ℹ️ ${tr("À propos","About")}</h3><p class="small muted">SAFEL GROUPAGE — V4 · ${tr("Décembre 2026","December 2026")}<br>${tr("Application PWA responsive. Version de démonstration locale.","Responsive PWA. Local demo version.")}<br>${tr("Architecture de production prévue : Next.js + Supabase / PostgreSQL.","Planned production stack: Next.js + Supabase / PostgreSQL.")}</p></div>
     </div></div>`);
@@ -2988,6 +3249,18 @@ function exportBackup(){
   downloadFile(`safel-groupage-sauvegarde-${stamp}.json`,JSON.stringify(db,null,2),"application/json");
   toast(tr("Sauvegarde exportée.","Backup exported."));
 }
+function importLegacyNow(){
+  const old = importLegacyFromStorage();
+  if(!old) return toast(tr("Aucune ancienne base V3 sur cet appareil. Importez un fichier JSON.","No old V3 database on this device. Import a JSON file."), "error");
+  if(!confirm(tr("Importer l'ancienne base et récupérer les comptes, commandes et paiements ?","Import the old database and recover accounts, orders and payments?"))) return;
+  if(db.migrations && db.migrations.legacyV1) db.migrations.legacyV1 = false;
+  db = mergeLegacyV1(db, old);
+  db.migrations.legacyImportMode = "manual";
+  saveDB();
+  if(session && !db.users.some(u=>u.id===session.userId)){ session = null; localStorage.removeItem(LS_SESSION); }
+  migrateLegacyCarts(); loadCart(); render();
+  toast(tr("Ancienne base importée.","Previous database imported."));
+}
 function importBackup(input){
   const file = input.files && input.files[0]; if(!file) return;
   const reader = new FileReader();
@@ -2995,6 +3268,17 @@ function importBackup(input){
     try{
       const parsed = JSON.parse(reader.result);
       if(!parsed || !Array.isArray(parsed.users) || !Array.isArray(parsed.cycles)) throw new Error("format");
+      const isLegacy = parsed.version===1 || (Array.isArray(parsed.taxes) && !Array.isArray(parsed.arrivals));
+      if(isLegacy){
+        if(!confirm(tr("Ancienne sauvegarde V3 détectée. La convertir et remplacer les données actuelles ?","Old V3 backup detected. Convert it and replace current data?"))) return;
+        db = convertLegacyDB(parsed);
+        db.migrations.legacyImportMode = "manual";
+        saveDB();
+        if(session && !db.users.some(u=>u.id===session.userId)){ session = null; localStorage.removeItem(LS_SESSION); }
+        migrateLegacyCarts(); loadCart(); render();
+        toast(tr("Ancienne sauvegarde convertie et restaurée.","Old backup converted and restored."));
+        return;
+      }
       if(!confirm(tr("Remplacer toutes les données par cette sauvegarde ?","Replace all data with this backup?"))) return;
       db = migrate(parsed); saveDB();
       if(session && !db.users.some(u=>u.id===session.userId)){ session = null; localStorage.removeItem(LS_SESSION); }
@@ -3006,7 +3290,11 @@ function importBackup(input){
 function resetDemo(){
   if(!confirm(tr("Réinitialiser toutes les données et restaurer la démonstration ?","Reset all data and restore the demo?"))) return;
   if(!confirm(tr("Cette action est irréversible. Confirmer la réinitialisation ?","This action is irreversible. Confirm reset?"))) return;
-  db = seedDB(); saveDB();
+  db = seedDB();
+  db.migrations.legacyV1 = true;
+  db.migrations.legacyDismissedAt = nowISO();
+  db.migrations.legacyImportMode = "dismissed";
+  saveDB();
   session = null; localStorage.removeItem(LS_SESSION);
   Object.keys(localStorage).filter(k=>k.startsWith(LS_CART)).forEach(k=>localStorage.removeItem(k));
   cart = []; ui.authTab = "login"; location.hash = ""; render();
@@ -3044,8 +3332,16 @@ document.addEventListener("keydown", (e)=>{
   if(u && u.lang) LANG = u.lang;
   else LANG = localStorage.getItem(LS_LANG) || db.settings.defaultLang || "fr";
   document.documentElement.lang = LANG;
+  if(db.migrations && db.migrations.legacyV1) migrateLegacyCarts();
   if(u) loadCart();
   render();
+  if(legacyImportNotice){
+    const info = legacyImportNotice;
+    setTimeout(()=>{
+      toast(tr(`Ancienne base restaurée : ${info.users||0} compte(s), ${info.orders||0} commande(s).`,`Previous database restored: ${info.users||0} account(s), ${info.orders||0} order(s).`), "info");
+    }, 500);
+    legacyImportNotice = null;
+  }
   if("serviceWorker" in navigator && location.protocol.startsWith("http")){
     navigator.serviceWorker.register("sw.js").catch(()=>{});
   }
