@@ -15,7 +15,7 @@
 <style>
 :root{
   --red:#e30613; --red-dark:#bd0410; --navy:#0a1f44; --navy-2:#14305f;
-  --bg:#f4f6fb; --card:#ffffff; --line:#e3e8f2; --text:#15213b; --muted:#6d7893;
+  --bg:#f4f6fb; --card:#ffffff; --line:#e3e8f2; --text:#15213b; --muted:#66718a;
   --green:#0e9f6e; --amber:#d97706; --blue:#2563eb; --radius:16px;
   --shadow:0 8px 30px rgba(10,31,68,.08); --shadow-lg:0 24px 70px rgba(10,31,68,.18);
 }
@@ -1045,7 +1045,7 @@ function renderAuth(){
       </div>
       <div class="auth-foot"><span>© 2026 SAFEL GROUPAGE</span><span>FCFA · ${tr("Français","English")}</span><span>+228 96 04 53 69</span><span>safelgroupage.com</span></div>
     </section>
-    <section class="auth-side">
+    <main class="auth-side">
       <div class="auth-lang"><button class="${LANG==="fr"?"active":""}" onclick="setLang('fr')">FR</button><button class="${LANG==="en"?"active":""}" onclick="setLang('en')">EN</button></div>
       <div class="auth-card">
         <div class="auth-tabs">
@@ -1056,7 +1056,7 @@ function renderAuth(){
         <p class="auth-sub">${ui.authTab==="login"?tr("Connectez-vous à votre espace SAFEL GROUPAGE.","Log in to your SAFEL GROUPAGE space."):tr("Quelques informations suffisent pour commander.","A few details are enough to start ordering.")}</p>
         ${ui.authTab==="login"?loginForm:registerForm}
       </div>
-    </section>
+    </main>
   </div>`;
 }
 function switchAuth(tab){ ui.authTab = tab; renderAuth(); }

@@ -1,5 +1,5 @@
 /* SAFEL GROUPAGE V4 — service worker */
-const CACHE = "safel-groupage-v4-2";
+const CACHE = "safel-groupage-v4-3";
 const ASSETS = ["./", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", (event) => {
