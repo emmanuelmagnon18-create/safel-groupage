@@ -416,6 +416,7 @@ table.data tbody tr:hover{background:#fbfcff}
 /* ---------- PRINT ---------- */
 #print-area{display:none}
 .print-doc{font-family:"Segoe UI",Arial,sans-serif;color:#111;font-size:12px;max-width:100%}
+.print-brand-img{width:150px;height:auto;display:block}
 .print-head{display:flex;justify-content:space-between;align-items:flex-start;border-bottom:3px solid #0a1f44;padding-bottom:14px;margin-bottom:20px;gap:20px}
 .print-logo{font-family:"Arial Black",Arial,sans-serif;font-style:italic;font-weight:900;font-size:28px;letter-spacing:-1.5px;line-height:1}
 .print-logo .g{font-family:"Segoe UI",Arial,sans-serif;font-style:normal;font-size:8px;letter-spacing:4px;display:block;margin-top:3px}
@@ -427,6 +428,14 @@ table.data tbody tr:hover{background:#fbfcff}
 .doc-table th{background:#0a1f44;color:#fff;text-align:left;padding:7px 8px;font-size:10px;text-transform:uppercase;letter-spacing:.4px}
 .doc-table td{padding:7px 8px;border-bottom:1px solid #dde3ee;vertical-align:top}
 .doc-table .r{text-align:right}
+.doc-order-table{font-size:9.5px}
+.doc-order-table th{padding:6px 4px;font-size:8.5px}
+.doc-order-table td{padding:6px 4px}
+.doc-order-table .photo-cell{width:48px;text-align:center}
+.doc-photo-box{display:inline-block;width:42px}
+.doc-photo{width:42px;height:42px;object-fit:contain;background:#fff;border:1px solid #dde3ee;border-radius:4px;display:block;margin:0 auto}
+.doc-photo-empty{display:flex;align-items:center;justify-content:center;width:42px;height:42px;font-size:7px;color:#777;border:1px dashed #ccc;border-radius:4px;text-align:center;line-height:1.1;margin:0 auto}
+.doc-desc{font-size:9px;color:#444;line-height:1.25;max-width:36mm}
 .doc-total{text-align:right;font-size:15px;font-weight:900;color:#0a1f44;margin-top:10px;padding-top:10px;border-top:2px solid #0a1f44}
 .doc-note{font-size:9.5px;color:#666;margin-top:18px;line-height:1.5}
 .print-foot{margin-top:26px;padding-top:9px;border-top:1px solid #ccc;font-size:9px;color:#666;display:flex;justify-content:space-between;gap:10px}
@@ -659,6 +668,53 @@ function variantLabelFromSelections(selections){
   return Object.values(selections).filter(Boolean).join(" / ");
 }
 function orderItemVariant(it){ return it.variant || variantLabelFromSelections(it.selections) || "—"; }
+function orderItemDescription(it){
+  const p = productById(it.productId);
+  return it.description || (p ? p.description : "") || "";
+}
+function orderItemPhoto(it){
+  const p = productById(it.productId);
+  const photos = p ? productPhotos(p) : [];
+  return it.photo || photos[0] || "";
+}
+function printPhotoHTML(it){
+  const src = orderItemPhoto(it);
+  const fallback = esc(tr("Photo non disponible","No photo"));
+  if(!src) return `<span class="doc-photo-empty">${fallback}</span>`;
+  return `<span class="doc-photo-box"><img src="${esc(src)}" class="doc-photo" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><span class="doc-photo-empty" style="display:none">${fallback}</span></span>`;
+}
+function orderHasArrivalLinks(orderId){
+  return db.arrivals.some(a=>(a.allocations||[]).some(al=>al.orderId===orderId)) || db.pickups.some(p=>p.orderId===orderId);
+}
+function canEditClientOrder(o){
+  const u = currentUser();
+  if(!u || u.role!=="client" || !o || o.clientId!==u.id || isCancelled(o)) return false;
+  if(netPaid(o.id) > 0 || orderHasArrivalLinks(o.id)) return false;
+  const cycle = db.cycles.find(c=>c.id===o.cycleId);
+  return !!cycle && cycle.status==="open" && !cycle.archived;
+}
+function canEditInternalOrder(o){
+  const u = currentUser();
+  if(!u || !["superadmin","admin"].includes(u.role) || !o || isCancelled(o)) return false;
+  if(orderHasArrivalLinks(o.id)) return false;
+  const cycle = db.cycles.find(c=>c.id===o.cycleId);
+  return !!cycle && cycle.status==="open" && !cycle.archived;
+}
+function orderPaymentWhatsAppLink(o){
+  const phone = String(db.settings.whatsapp || "+228 96045369").replace(/[^\d]/g,"") || "22896045369";
+  const paid = Math.max(0, netPaid(o.id));
+  const partial = payStatusKey(o)==="partial";
+  const name = o.clientName || clientName(o.clientId);
+  const lines = LANG==="en"
+    ? [`Hello SAFEL GROUPAGE, I would like to pay for my order.`, `Name: ${name}`, `Reference: ${o.ref}`, `Total: ${money(o.total)}`]
+    : [`Bonjour SAFEL GROUPAGE, je souhaite effectuer le paiement de ma commande.`, `Nom : ${name}`, `Référence : ${o.ref}`, `Montant total : ${money(o.total)}`];
+  if(partial){
+    lines.push(LANG==="en" ? `Amount already paid: ${money(paid)}` : `Montant déjà payé : ${money(paid)}`);
+    lines.push(LANG==="en" ? `Remaining balance: ${money(orderBalance(o))}` : `Solde restant : ${money(orderBalance(o))}`);
+  }
+  lines.push(LANG==="en" ? `Please tell me how to proceed with the payment.` : `Merci de m'indiquer les modalités de paiement.`);
+  return `https://wa.me/${phone}?text=${encodeURIComponent(lines.join("\n"))}`;
+}
 
 /* ---------- Persistance ---------- */
 let db = null;
@@ -669,6 +725,7 @@ let productPhotoDraft = [];
 let productVariantDraft = [];
 let adminOrderDraft = {items:[]};
 let pvDraft = {productId:null, lines:[]};
+let orderEditDraft = null;
 let lastCreatedAccount = null;
 
 function seedDB(){
@@ -1577,16 +1634,29 @@ function openNotifications(){
   `).join("")}</div>` : emptyState("🔕",tr("Aucune notification","No notifications"),tr("Les nouvelles informations sur vos commandes apparaîtront ici.","New information about your orders will appear here."));
   openModal(t("Notifications"), body, `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>`, null, "narrow");
 }
-function printDoc(title, body){
-  $("#print-area").innerHTML = `
+async function printDoc(title, body){
+  const logo = new URL("logo-safel.png", location.href).href;
+  const html = `
     <div class="print-doc">
       <div class="print-head">
-        <div><div class="print-logo"><span style="color:#e30613">Sa</span><span style="color:#0a1f44">FEL</span><span class="g" style="color:#0a1f44">G R O U P</span></div></div>
+        <div><img src="${logo}" class="print-brand-img" alt="SAFEL GROUPAGE"></div>
         <div class="print-title">${esc(title)}<small>${t("Émis le")} ${esc(fmtDate(todayISO()))}</small></div>
       </div>
       ${body}
       <div class="print-foot"><span>SAFEL GROUPAGE — ${esc(db.settings.whatsapp)} — safelgroupage.com</span><span>${t("Document généré automatiquement")}</span></div>
     </div>`;
+  const tmp = document.createElement("div");
+  tmp.innerHTML = html;
+  const srcs = [...new Set([...tmp.querySelectorAll("img")].map(img=>img.getAttribute("src")).filter(Boolean))];
+  await Promise.all(srcs.map(src=>new Promise(resolve=>{
+    const im = new Image();
+    const done = ()=>{ im.onload=null; im.onerror=null; resolve(); };
+    im.onload = done; im.onerror = done;
+    im.src = src;
+    setTimeout(done, 4500);
+  })));
+  $("#print-area").innerHTML = html;
+  await new Promise(resolve=>setTimeout(resolve, 120));
   window.print();
 }
 window.addEventListener("afterprint", () => { $("#print-area").innerHTML = ""; });
@@ -1924,7 +1994,7 @@ function viewCartPage(){
         <div class="pay-line"><span>${tr("Articles","Items")}</span><b>${cartCount()}</b></div>
         <div class="cart-total" style="margin-top:10px"><span>${t("Total")}</span><span class="amount">${money(cartTotal())}</span></div>
         ${canOrder?`<button class="btn btn-red btn-block" onclick="openCheckout()">${t("Valider ma commande")} →</button>`:`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">🔒 ${tr("Ce cycle est fermé. Vous pouvez consulter le panier mais pas valider.","This cycle is closed. You can view the cart but not checkout.")}</b></div>`}
-        <p class="print-hint" style="text-align:center">${tr("La commande est enregistrée avant l'ouverture de WhatsApp.","The order is saved before WhatsApp opens.")}</p>
+        <p class="print-hint" style="text-align:center">${tr("La commande est enregistrée immédiatement, sans paiement obligatoire.","The order is saved immediately, with no payment required.")}</p>
       </div>
     </div>`:`<div class="card">${emptyState("🛒",t("Votre panier est vide"),tr("Ajoutez des produits depuis le catalogue pour commencer.","Add products from the catalog to get started."))}</div>`}`);
 }
@@ -1950,7 +2020,7 @@ function openCheckout(){
         <div class="field"><label>${t("Nom complet")}</label><input class="input" name="name" value="${esc(u.name)}" required></div>
         <div class="field"><label>${t("Téléphone")}</label><input class="input" name="phone" value="${esc(u.phone)}" required></div>
       </div>
-      <label class="check"><input type="checkbox" required> ${tr("Je confirme ma commande et accepte d'être contacté(e) sur WhatsApp.","I confirm my order and agree to be contacted on WhatsApp.")}</label>
+      <label class="check"><input type="checkbox" required> ${tr("Je confirme ma commande. Je pourrai payer plus tard depuis « Mes commandes ».","I confirm my order. I can pay later from “My orders”.")}</label>
     </form>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" onclick="document.getElementById('checkout-form').requestSubmit()">${tr("Confirmer la commande","Confirm order")}</button>`);
 }
@@ -2014,29 +2084,24 @@ async function placeOrder(e){
   openOrderSuccess(order.id);
   render();
 }
-function waLink(order){
-  const phone = String(db.settings.whatsapp||"").replace(/[^\d]/g,"");
-  const text = LANG==="en"
-    ? `Hello SAFEL GROUPAGE,\n\nI have just confirmed my order.\nName: ${order.clientName}\nReference: ${order.ref}\nTotal: ${money(order.total)}\n\nThank you.`
-    : `Bonjour SAFEL GROUPAGE,\nJe viens de valider ma commande.\nNom : ${order.clientName}\nRéférence : ${order.ref}\nMontant total : ${money(order.total)}\nMerci.`;
-  return `https://wa.me/${phone}?text=${encodeURIComponent(text)}`;
-}
 function openOrderSuccess(orderId){
   const o = db.orders.find(x=>x.id===orderId); if(!o) return;
+  const ps = payStatusKey(o);
   openModal("✅ "+tr("Commande enregistrée","Order saved"), `
     <div style="text-align:center;padding:8px 0 4px">
       <div style="font-size:48px">🎉</div>
       <h2 style="font-size:22px;margin-top:6px">${tr("Merci, votre commande est validée !","Thank you, your order is confirmed!")}</h2>
-      <p class="muted" style="margin-top:6px">${tr("Elle est déjà enregistrée dans l'application. Vous pouvez maintenant envoyer la confirmation sur WhatsApp.","It is already saved in the app. You can now send the confirmation on WhatsApp.")}</p>
+      <p class="muted" style="margin-top:6px">${tr("Elle est enregistrée avec le statut NON PAYÉ. Vous pouvez télécharger le PDF et payer plus tard depuis « Mes commandes ».","It is saved with UNPAID status. You can download the PDF and pay later from “My orders”.")}</p>
       <div class="order-box" style="margin-top:18px;text-align:left">
         <div class="pay-line"><span>${t("Référence")}</span><b>${esc(o.ref)}</b></div>
         <div class="pay-line"><span>${tr("Montant total","Total")}</span><b style="color:var(--red)">${money(o.total)}</b></div>
         <div class="pay-line"><span>${t("Cycle")}</span><b>${esc(cycleName(o.cycleId))}</b></div>
+        <div class="pay-line"><span>${tr("Statut de paiement","Payment status")}</span><b>${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</b></div>
       </div>
     </div>`,
     `<button class="btn btn-outline" onclick="closeModal();location.hash='#/orders'">${t("Mes commandes")}</button>
-     <button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${t("Télécharger le PDF")}</button>
-     <a class="btn" style="background:#25D366;color:#053b1c" href="${waLink(o)}" target="_blank" rel="noopener" onclick="toast('WhatsApp','info')">💬 ${t("Ouvrir WhatsApp")}</a>`,
+     <button class="btn btn-outline" onclick="closeModal();openClientOrder('${o.id}')">${tr("Voir la commande","View order")}</button>
+     <button class="btn btn-red" onclick="printOrder('${o.id}')">📄 ${t("Télécharger le PDF")}</button>`,
     null, "narrow");
 }
 function viewClientOrders(){
@@ -2089,10 +2154,13 @@ function openClientOrder(orderId){
       <div class="pay-line"><span>${t("Solde restant")}</span><b style="color:var(--red)">${money(orderBalance(o))}</b></div>
       ${pays.length?`<div class="mt-1">${pays.map(p=>`<div class="pay-line"><span>${esc(p.method)} · ${fmtDate(p.date)}${p.reference?` · ${esc(p.reference)}`:""}</span><b>${money(p.amount)}</b></div>`).join("")}</div>`:`<p class="small muted mt-1">${tr("Aucun versement enregistré.","No payment recorded.")}</p>`}
     </div>${taxHTML}</div>
+    ${isCancelled(o)?`<div class="order-box" style="background:#f5f6f8"><b class="small">${tr("Commande annulée.","Order cancelled.")}</b></div>`:ps==="paid"?`<div class="order-box" style="background:#f0fdf7;border-color:#b7ebd3"><b class="small" style="color:#067a52">✅ ${tr("Commande payée et verrouillée. Aucun paiement supplémentaire n'est attendu.","Order paid and locked. No further payment is expected.")}</b></div>`:ps==="partial"?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">💳 ${tr("Commande partiellement payée. Pour modifier les articles, contactez SAFEL GROUPAGE.","Partially paid order. To change items, contact SAFEL GROUPAGE.")}</b></div>`:canEditClientOrder(o)?`<div class="order-box" style="background:#f7faff;border-color:#dbe6f7"><b class="small">✏️ ${tr("Commande non payée : vous pouvez encore modifier les articles et les quantités.","Unpaid order: you can still change items and quantities.")}</b></div>`:`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">🔒 ${tr("La modification en ligne n'est plus disponible pour cette commande. Contactez SAFEL GROUPAGE.","Online editing is no longer available for this order. Contact SAFEL GROUPAGE.")}</b></div>`}
     <p class="print-hint">${tr("La confirmation des paiements et des taxes est effectuée manuellement par SAFEL GROUPAGE.","Payment and tax confirmation is handled manually by SAFEL GROUPAGE.")}</p>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>
+     ${canEditClientOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',false)">✏️ ${tr("Modifier la commande","Edit order")}</button>`:""}
      ${!isCancelled(o) && netPaid(o.id)<=0 && !clientTaxDocs(o.clientId).some(d=>d.paid>0) ? `<button class="btn btn-ghost" style="color:#b91c1c" onclick="clientCancelOrder('${o.id}')">${tr("Annuler la commande","Cancel order")}</button>`:""}
-     <button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`);
+     <button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>
+     ${!isCancelled(o) && ps!=="paid" ? `<a class="btn" style="background:#25D366;color:#053b1c" href="${orderPaymentWhatsAppLink(o)}" target="_blank" rel="noopener">💬 ${tr("Payer via WhatsApp","Pay via WhatsApp")}</a>`:""}`);
 }
 async function clientCancelOrder(orderId){
   const o = db.orders.find(x=>x.id===orderId); if(!o) return;
@@ -2120,20 +2188,172 @@ async function clientCancelOrder(orderId){
   if(typeof recalcCycleTaxes==="function") recalcCycleTaxes(o.cycleId, {log:false});
   saveDB(); closeModal(); render(); toast(tr("Commande annulée.","Order cancelled."), "info");
 }
+function orderEditLockReason(o, admin){
+  if(!o) return tr("Commande introuvable.","Order not found.");
+  if(isCancelled(o)) return tr("Cette commande est annulée.","This order is cancelled.");
+  const me = currentUser();
+  if(admin){
+    if(!me || !["superadmin","admin"].includes(me.role)) return tr("Seul un administrateur autorisé peut modifier cette commande.","Only an authorized administrator can edit this order.");
+    if(orderHasArrivalLinks(o.id)) return tr("Des taxes ou des colis sont déjà associés à cette commande. Contactez le responsable des taxes.","Taxes or packages are already linked to this order. Contact the tax manager.");
+  }else{
+    if(netPaid(o.id) > 0) return tr("Cette commande est déjà payée ou partiellement payée : contactez SAFEL GROUPAGE pour la modifier.","This order is already paid or partially paid: contact SAFEL GROUPAGE to edit it.");
+    if(orderHasArrivalLinks(o.id)) return tr("Des taxes ou des colis sont déjà associés à cette commande : contactez SAFEL GROUPAGE.","Taxes or packages are already linked to this order: contact SAFEL GROUPAGE.");
+  }
+  const cycle = db.cycles.find(c=>c.id===o.cycleId);
+  if(!cycle || cycle.archived || cycle.status!=="open") return tr("Le cycle de cette commande est fermé : contactez SAFEL GROUPAGE.","This order's cycle is closed: contact SAFEL GROUPAGE.");
+  return "";
+}
+function openOrderEditor(orderId, admin=false){
+  const o = db.orders.find(x=>x.id===orderId);
+  if(!o) return toast(tr("Commande introuvable.","Order not found."), "error");
+  const reason = orderEditLockReason(o, admin);
+  if(reason) return toast(reason, "error");
+  const items = o.items.map(it=>{
+    const p = productById(it.productId);
+    const selections = {...(it.selections||{})};
+    (p && p.variantGroups || []).forEach(g=>{
+      if(selections[g.name]==null || selections[g.name]==="") selections[g.name]=(g.values||[])[0]||"";
+    });
+    return {productId:it.productId, selections, qty:Math.max(1,Math.min(99,Number(it.qty)||1))};
+  });
+  if(!items.length) return toast(tr("Cette commande ne contient aucun article.","This order has no items."), "error");
+  orderEditDraft = {orderId, admin:!!admin, items};
+  openModal(`${admin?tr("Modifier les articles","Edit items"):tr("Modifier ma commande","Edit my order")} — ${esc(o.ref)}`, `<div id="order-edit-body"></div>`, `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" id="order-edit-save" onclick="saveOrderEdit()">${tr("Enregistrer les modifications","Save changes")}</button>`, null, "wide");
+  renderOrderEditBody();
+}
+function orderEditTotal(){
+  if(!orderEditDraft) return 0;
+  return sum(orderEditDraft.items,line=>{
+    const p = productById(line.productId);
+    return p ? p.priceClient * line.qty : 0;
+  });
+}
+function orderEditLineHTML(line, idx){
+  const p = productById(line.productId);
+  if(!p) return `<div class="order-box"><div class="flex between center gap-1 wrap"><b>${tr("Produit indisponible","Product unavailable")}</b><button type="button" class="remove-x" onclick="orderEditRemoveLine(${idx})">✕</button></div><p class="small muted">${tr("Ce produit n'existe plus dans le catalogue. Retirez-le pour enregistrer.","This product no longer exists in the catalog. Remove it to save.")}</p></div>`;
+  const groups = p.variantGroups||[];
+  const fields = groups.map(g=>{
+    const vals = [...new Set([...(g.values||[]), line.selections[g.name]].filter(v=>v!=null && v!==""))];
+    return `<div class="vl-field"><label>${esc(g.name)}</label><select data-idx="${idx}" data-group="${esc(g.name)}" onchange="orderEditSetVariant(this)">${vals.map(v=>`<option value="${esc(v)}" ${String(line.selections[g.name])===String(v)?"selected":""}>${esc(v)}</option>`).join("")}</select></div>`;
+  }).join("");
+  return `<div class="order-box">
+    <div class="flex between center gap-1 wrap">
+      <div class="thumb-text"><span class="mini-thumb">${mediaHTML(p)}</span><div><b>${esc(p.name)}</b><small>${esc(p.code||"")} · ${money(p.priceClient)}</small></div></div>
+      <button type="button" class="remove-x" title="${t("Supprimer")}" onclick="orderEditRemoveLine(${idx})" ${orderEditDraft.items.length<=1?"disabled style='opacity:.25'":""}>✕</button>
+    </div>
+    <p class="small muted" style="margin-top:5px">${esc(p.description||"")}</p>
+    <div class="field-row" style="margin-top:8px">${fields}<div class="vl-field"><label>${t("Quantité")}</label><input type="number" min="1" max="99" value="${line.qty}" onchange="orderEditSetQty(${idx},this.value)"></div></div>
+    <div class="pay-line"><span>${t("Sous-total")}</span><b id="order-edit-line-${idx}">${money(p.priceClient*line.qty)}</b></div>
+  </div>`;
+}
+function renderOrderEditBody(){
+  const draft = orderEditDraft; if(!draft) return;
+  const o = db.orders.find(x=>x.id===draft.orderId); if(!o) return;
+  const body = $("#order-edit-body"); if(!body) return;
+  const products = db.products.filter(p=>p.cycleId===o.cycleId && !p.hidden && p.available);
+  body.innerHTML = `
+    <div class="order-box" style="background:#f7faff;border-color:#dbe6f7">
+      <b class="small">${esc(o.ref)} · ${esc(o.clientName||clientName(o.clientId))}</b>
+      <p class="small muted" style="margin-top:3px">${tr("La référence reste la même. Le total sera recalculé avec les prix actuels du catalogue.","The reference stays the same. The total will be recalculated with current catalog prices.")}</p>
+      ${draft.admin && netPaid(o.id)>0?`<p class="small" style="color:#a35c00;margin-top:6px">⚠️ ${tr("Des paiements existent déjà sur cette commande. Ils seront conservés et le statut sera recalculé.","Payments already exist on this order. They will be kept and the status recalculated.")}</p>`:""}
+    </div>
+    ${draft.items.map((line,idx)=>orderEditLineHTML(line,idx)).join("")}
+    ${products.length?`<div class="order-box"><h4>＋ ${tr("Ajouter un produit","Add a product")}</h4><div class="flex gap-1 wrap"><select class="input" id="order-edit-add" style="flex:1;min-width:200px">${products.map(p=>`<option value="${esc(p.id)}">${esc(p.name)} — ${money(p.priceClient)}</option>`).join("")}</select><button type="button" class="btn btn-sm btn-outline" onclick="orderEditAddProduct()">＋ ${tr("Ajouter","Add")}</button></div></div>`:""}
+    <div class="cart-total"><span>${tr("Nouveau total","New total")}</span><span class="amount" id="order-edit-total">${money(orderEditTotal())}</span></div>`;
+}
+function orderEditSetVariant(el){
+  if(!orderEditDraft) return;
+  const idx = Number(el.dataset.idx);
+  const line = orderEditDraft.items[idx]; if(!line) return;
+  line.selections[el.dataset.group] = el.value;
+}
+function orderEditSetQty(idx, value){
+  if(!orderEditDraft) return;
+  const line = orderEditDraft.items[idx]; if(!line) return;
+  line.qty = Math.max(1, Math.min(99, parseInt(value,10)||1));
+  const p = productById(line.productId);
+  const lineEl = document.getElementById("order-edit-line-"+idx);
+  if(p && lineEl) lineEl.textContent = money(p.priceClient*line.qty);
+  const totalEl = document.getElementById("order-edit-total");
+  if(totalEl) totalEl.textContent = money(orderEditTotal());
+}
+function orderEditAddProduct(){
+  if(!orderEditDraft) return;
+  const sel = document.getElementById("order-edit-add"); if(!sel) return;
+  const p = productById(sel.value); if(!p) return;
+  const selections = {};
+  (p.variantGroups||[]).forEach(g=>{ selections[g.name]=(g.values||[])[0]||""; });
+  orderEditDraft.items.push({productId:p.id,selections,qty:1});
+  renderOrderEditBody();
+}
+function orderEditRemoveLine(idx){
+  if(!orderEditDraft) return;
+  if(orderEditDraft.items.length<=1) return toast(tr("La commande doit contenir au moins un produit.","The order must contain at least one product."), "error");
+  orderEditDraft.items.splice(idx,1);
+  renderOrderEditBody();
+}
+async function saveOrderEdit(){
+  if(!orderEditDraft) return;
+  if(!cloudEnabled || !sbc) return toast(tr("La modification nécessite la connexion cloud.","Editing requires the cloud connection."), "error");
+  const draft = orderEditDraft;
+  const payload = [];
+  for(const line of draft.items){
+    const p = productById(line.productId);
+    if(!p || p.hidden || !p.available) return toast(tr("Un produit n'est plus disponible. Retirez-le pour enregistrer.","A product is no longer available. Remove it to save."), "error");
+    const groups = p.variantGroups||[];
+    for(const g of groups){ if(!line.selections[g.name]) return toast(tr("Choisissez toutes les variantes.","Choose all variants."), "error"); }
+    if(!line.qty || line.qty<1) return toast(tr("Quantité invalide.","Invalid quantity."), "error");
+    payload.push({productId:p.id, qty:line.qty, selections:{...line.selections}});
+  }
+  if(!payload.length) return toast(tr("Ajoutez au moins un produit.","Add at least one product."), "error");
+  const btn = document.getElementById("order-edit-save");
+  if(btn){ btn.disabled=true; btn.textContent=tr("Enregistrement…","Saving…"); }
+  const {data,error} = await sbc.rpc("update_order_items",{p_order_id:draft.orderId,p_items:payload});
+  if(error){
+    if(btn){ btn.disabled=false; btn.textContent=tr("Enregistrer les modifications","Save changes"); }
+    const msg = String(error.message||error.details||"");
+    const map = {
+      ORDER_NOT_FOUND: tr("Commande introuvable.","Order not found."),
+      ORDER_CANCELLED: tr("Cette commande est annulée.","This order is cancelled."),
+      ORDER_LOCKED_PAYMENT: tr("Cette commande est déjà payée ou partiellement payée : contactez SAFEL GROUPAGE.","This order is already paid or partially paid: contact SAFEL GROUPAGE."),
+      ORDER_LOCKED_ALLOCATION: tr("Des taxes ou des colis sont déjà associés à cette commande : modification impossible.","Taxes or packages are already linked to this order: cannot edit."),
+      CYCLE_CLOSED: tr("Le cycle de cette commande est fermé.","This order's cycle is closed."),
+      PRODUCT_UNAVAILABLE: tr("Un produit n'est plus disponible.","A product is no longer available."),
+      PRODUCT_NOT_FOUND: tr("Un produit n'existe plus dans le catalogue.","A product no longer exists in the catalog."),
+      INVALID_QTY: tr("Quantité invalide.","Invalid quantity."),
+      EMPTY_CART: tr("Ajoutez au moins un produit.","Add at least one product."),
+      ADMIN_ONLY: tr("Seul un administrateur autorisé peut modifier cette commande.","Only an authorized administrator can edit this order.")
+    };
+    toast(map[msg] || (tr("Modification impossible : ","Edit failed: ")+msg), "error");
+    return;
+  }
+  closeModal();
+  orderEditDraft = null;
+  const refreshed = await refreshCloudData();
+  render();
+  if(!refreshed) return toast(tr("Commande modifiée. Rechargez la page pour actualiser.","Order updated. Reload the page to refresh."), "info");
+  toast(tr("Commande modifiée. Le PDF est actualisé.","Order updated. The PDF is refreshed."));
+  if(draft.admin) openAdminOrder(draft.orderId);
+  else openClientOrder(draft.orderId);
+}
 function printOrder(orderId){
   const o = db.orders.find(x=>x.id===orderId); if(!o) return;
   const u = db.users.find(x=>x.id===o.clientId);
   const paid = Math.max(0,netPaid(o.id));
-  const rows = o.items.map(it=>`<tr><td>${esc(it.name)}</td><td>${esc(orderItemVariant(it))}</td><td class="r">${it.qty}</td><td class="r">${money(it.priceClient)}</td><td class="r">${money(it.priceClient*it.qty)}</td></tr>`).join("");
+  const status = payLabelFromPaid(o.total,paid);
+  const subtotal = sum(o.items,it=>it.priceClient*it.qty);
+  const rows = o.items.map(it=>`<tr><td class="photo-cell">${printPhotoHTML(it)}</td><td><b>${esc(it.name)}</b>${it.code?`<br><small>${esc(it.code)}</small>`:""}</td><td><div class="doc-desc">${esc(orderItemDescription(it)||"—")}</div></td><td>${esc(orderItemVariant(it))}</td><td class="r">${it.qty}</td><td class="r">${money(it.priceClient)}</td><td class="r"><b>${money(it.priceClient*it.qty)}</b></td></tr>`).join("");
   printDoc(t("Bon de commande"), `
     <div class="print-meta">
       <div><b>${t("Référence")} :</b> ${esc(o.ref)}</div><div><b>${t("Date")} :</b> ${esc(fmtDate(o.createdAt))}</div>
       <div><b>${t("Client")} :</b> ${esc(o.clientName||(u?u.name:"—"))}</div><div><b>${t("Téléphone")} :</b> ${esc(o.clientPhone||(u?u.phone:"—"))}</div>
-      <div><b>${t("Cycle")} :</b> ${esc(cycleName(o.cycleId))}</div><div><b>${t("Statut")} :</b> ${esc(payLabelFromPaid(o.total,paid))}${isCancelled(o)?" · "+t("Annulée"):""}</div>
+      <div><b>${t("Cycle")} :</b> ${esc(cycleName(o.cycleId))}</div><div><b>${tr("Statut de paiement","Payment status")} :</b> ${esc(status)}${isCancelled(o)?" · "+t("Annulée"):""}</div>
+      ${o.updatedAt?`<div><b>${tr("Dernière modification","Last updated")} :</b> ${esc(fmtDateTime(o.updatedAt))}</div>`:""}
     </div>
-    <table class="doc-table"><thead><tr><th>${t("Produit")}</th><th>${t("Variantes")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix unitaire")}</th><th class="r">${t("Sous-total")}</th></tr></thead><tbody>${rows}</tbody></table>
-    <div class="doc-total">${tr("Total à payer","Total to pay")} : ${money(o.total)}</div>
-    <div class="print-meta" style="margin-top:14px"><div><b>${t("Montant payé")} :</b> ${money(paid)}</div><div><b>${t("Solde restant")} :</b> ${money(orderBalance(o))}</div></div>
+    <table class="doc-table doc-order-table"><thead><tr><th class="photo-cell">${t("Photo")}</th><th>${t("Produit")}</th><th>${t("Description")}</th><th>${t("Variantes")}</th><th class="r">${t("Quantité")}</th><th class="r">${tr("Prix unitaire client","Client unit price")}</th><th class="r">${t("Total")}</th></tr></thead><tbody>${rows}</tbody></table>
+    <div class="doc-total">${tr("Sous-total","Subtotal")} : ${money(subtotal)}</div>
+    <div class="doc-total" style="border-top:0;padding-top:0">${tr("Montant total","Total")} : ${money(o.total)}</div>
+    <div class="print-meta" style="margin-top:14px"><div><b>${t("Montant payé")} :</b> ${money(paid)}</div><div><b>${t("Solde restant")} :</b> ${money(orderBalance(o))}</div><div><b>${tr("Statut de paiement","Payment status")} :</b> ${esc(status)}</div></div>
     <p class="doc-note">${tr("Ce document récapitule la commande validée par le client. Il reprend uniquement les informations de votre commande ; les taxes à l'arrivée font l'objet d'un document séparé. Paiement à effectuer hors application, confirmation manuelle par SAFEL GROUPAGE.","This document summarises the order confirmed by the client. It only contains your order information; arrival taxes are covered by a separate document. Payment is made outside the app and confirmed manually by SAFEL GROUPAGE.")}</p>`);
 }
 function viewClientPayments(){
@@ -2951,6 +3171,7 @@ function openAdminOrder(id){
   const items = o.items.map(it=>{ const pp=productById(it.productId); const ph=it.photo||(pp?productPhotos(pp)[0]||"":""); return `<tr><td><div class="thumb-text"><span class="mini-thumb">${ph?`<img src="${esc(ph)}" alt="">`:esc(it.emoji||"📦")}</span><div><b>${esc(it.name)}</b><small>${esc(orderItemVariant(it))}</small></div></div></td><td class="t-center">${it.qty}</td><td class="t-right">${money(it.priceClient)}</td>${canSeeCosts()?`<td class="t-right small muted">${money(it.priceChina)}</td>`:""}<td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td></tr>`; }).join("");
   const pays = db.payments.filter(p=>p.orderId===o.id).sort((a,b)=>new Date(a.date)-new Date(b.date));
   const taxRows = orderTaxAllocations(o.id);
+  const hist = (o.history||[]).slice(-5).reverse();
   const taxBlock = taxRows.length ? `<div class="order-box"><div class="flex between center wrap gap-1"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><b>${money(sum(taxRows,r=>r.amount))}</b></div><table class="data admin-tax-items" style="margin-top:6px"><thead><tr><th>${t("Arrivage")}</th><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Taxe unitaire")}</th><th class="t-right">${t("Total")}</th></tr></thead><tbody>${taxRows.map(r=>`<tr><td class="small">${esc(r.arrival.ref)}</td><td>${esc(r.product?r.product.name:(r.name||"—"))}</td><td class="t-center">${r.qty}</td><td class="t-right">${money(r.taxUnit)}</td><td class="t-right">${money(r.amount)}</td></tr>`).join("")}</tbody></table><div class="doc-actions mt-1"><a class="btn btn-sm btn-outline" href="#/admin/taxes" onclick="closeModal();ui.taxArrival='${taxRows[0]?taxRows[0].arrival.id:""}'">${tr("Gérer les taxes","Manage taxes")}</a></div></div>` : `<div class="order-box"><h4>🧮 ${t("Taxes à l'arrivée")}</h4><p class="small muted">${tr("Aucune allocation de taxe pour cette commande. Les taxes sont générées depuis un arrivage.","No tax allocation for this order. Taxes are generated from an arrival.")}</p></div>`;
   openModal(`${tr("Commande","Order")} ${esc(o.ref)}`, `
     <div class="flex between center wrap gap-2 mb-2"><div><div class="muted small">${esc(fmtDateTime(o.createdAt))} · ${esc(cycleName(o.cycleId))}</div><h2 style="font-size:21px;margin-top:2px">${money(o.total)}</h2><div class="small muted">${esc(o.clientName||clientName(o.clientId))} · ${esc(o.clientPhone||"—")}</div></div><div style="text-align:right">${isCancelled(o)?badge(t("Annulée"),"gray"):""} ${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}<div class="mt-1 small muted">${t("Solde restant")} : <b style="color:var(--red)">${money(orderBalance(o))}</b></div></div></div>
@@ -2961,10 +3182,11 @@ function openAdminOrder(id){
         ${!isCancelled(o)?`<form class="mt-2" onsubmit="return addPayment(event,'${o.id}')"><div class="field-row-3"><div class="field"><label>${t("Montant")}</label><input class="input" name="amount" type="number" min="1" step="1" placeholder="0" required></div><div class="field"><label>${t("Mode")}</label><select class="input" name="method">${optionsHTML(PAY_METHODS,"TMoney")}</select></div><div class="field"><label>${t("Date")}</label><input class="input" name="date" type="date" value="${todayISO()}" required></div></div><div class="field-row"><div class="field"><label>${t("Référence")}</label><input class="input" name="reference" placeholder="${tr("N° transaction","Transaction no.")}"></div><div class="field"><label>${tr("Type","Type")}</label><select class="input" name="type"><option value="payment">${tr("Paiement","Payment")}</option><option value="refund">${t("Remboursement")}</option></select></div></div><div class="field"><label>${t("Note")}</label><input class="input" name="note" placeholder="${t("Commentaire")}"></div><button class="btn btn-sm btn-red" type="submit">＋ ${t("Enregistrer le paiement")}</button></form>`:""}
       </div>
       ${taxBlock}
+      ${hist.length?`<div class="order-box"><h4>🕘 ${tr("Historique des modifications","Modification history")}</h4>${hist.map(h=>`<div class="log-item"><span>${esc(fmtDateTime(h.date))} · ${esc(h.byName||h.role||"—")}</span><span>${money(h.oldTotal)} → <b>${money(h.newTotal)}</b></span></div>`).join("")}</div>`:""}
       ${canSeeCosts()?`<div class="order-box"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><div class="pay-line"><span>${t("Chiffre d'affaires")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${tr("Coût d'achat Chine","China purchase cost")}</span><b>${money(cost)}</b></div><div class="pay-line"><span>${t("Marge")}</span><b style="color:var(--green)">${money(o.total-cost)}</b></div></div>`:""}
     </div>
     <p class="print-hint">${tr("Le PDF client ne contient ni les prix Chine ni les marges. Toute action sensible est journalisée.","The client PDF contains no China prices or margins. Every sensitive action is logged.")}</p>`,
-    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${!isCancelled(o)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${canEditInternalOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',true)">✏️ ${tr("Modifier les articles","Edit items")}</button>`:""}${!isCancelled(o)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
 }
 function addPayment(e, orderId, reopen=true){
   e.preventDefault();
@@ -3047,32 +3269,36 @@ function viewOrdersByCycle(){
   if(!ui.ordersCycle || !cycles.some(c=>c.id===ui.ordersCycle)) ui.ordersCycle = (firstOpenCycle()||cycles[0]||{}).id;
   if(!ui.ordersCycle){ $("#app").innerHTML = shell("admin/orders-cycle", pageHead(t("Commandes par cycle"),"")+`<div class="card">${emptyState("📑",t("Aucun cycle"),tr("Créez un cycle pour générer un document.","Create a cycle to generate a document."))}</div>`); return; }
   const cycle = db.cycles.find(c=>c.id===ui.ordersCycle);
-  const orders = db.orders.filter(o=>o.cycleId===ui.ordersCycle && isEligible(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
-  const rows = orders.map(o=>`<tr><td><b>${esc(o.ref)}</b></td><td>${esc(o.clientName||clientName(o.clientId))}</td><td>${esc(o.clientPhone||"—")}</td><td class="small">${fmtDate(o.createdAt)}</td><td class="t-right">${money(o.total)}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="printOrder('${o.id}')">📄</button></td></tr>`).join("");
+  const orders = db.orders.filter(o=>o.cycleId===ui.ordersCycle && !isCancelled(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
+  const rows = orders.map(o=>{ const ps=payStatusKey(o); return `<tr><td><b>${esc(o.ref)}</b></td><td>${esc(o.clientName||clientName(o.clientId))}</td><td>${esc(o.clientPhone||"—")}</td><td class="small">${fmtDate(o.createdAt)}</td><td>${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</td><td class="t-right">${money(o.total)}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="printOrder('${o.id}')">📄</button></td></tr>`; }).join("");
   $("#app").innerHTML = shell("admin/orders-cycle", `
-    ${pageHead(t("Commandes par cycle"),tr("Document PDF regroupant les commandes entièrement payées, classées par client.","PDF document grouping fully paid orders, sorted by client."),`<button class="btn btn-red" onclick="printOrdersByCycle('${ui.ordersCycle}')" ${orders.length?"":"disabled"}>📄 ${t("PDF global")}</button>`)}
-    <div class="toolbar"><select class="input" style="max-width:320px" onchange="ui.ordersCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.ordersCycle?"selected":""}>${esc(c.name)}</option>`).join("")}</select><span class="badge b-green">${orders.length} ${tr("commande(s) éligible(s)","eligible order(s)")}</span></div>
-    <div class="card">${orders.length?`<div class="table-wrap"><table class="data"><thead><tr><th>${t("Référence")}</th><th>${t("Client")}</th><th>${t("Téléphone")}</th><th>${t("Date")}</th><th class="t-right">${t("Montant")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:emptyState("📑",tr("Aucune commande éligible","No eligible order"),tr("Seules les commandes entièrement payées, non annulées et non remboursées sont incluses.","Only fully paid, non-cancelled and non-refunded orders are included."))}</div>
+    ${pageHead(t("Commandes par cycle"),tr("Document PDF regroupant les commandes du cycle, classées par client.","PDF document grouping the cycle orders, sorted by client."),`<button class="btn btn-red" onclick="printOrdersByCycle('${ui.ordersCycle}')" ${orders.length?"":"disabled"}>📄 ${t("PDF global")}</button>`)}
+    <div class="toolbar"><select class="input" style="max-width:320px" onchange="ui.ordersCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.ordersCycle?"selected":""}>${esc(c.name)}</option>`).join("")}</select><span class="badge b-green">${orders.length} ${tr("commande(s)","order(s)")}</span></div>
+    <div class="card">${orders.length?`<div class="table-wrap"><table class="data"><thead><tr><th>${t("Référence")}</th><th>${t("Client")}</th><th>${t("Téléphone")}</th><th>${t("Date")}</th><th>${t("Statut")}</th><th class="t-right">${t("Montant")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:emptyState("📑",tr("Aucune commande","No order"),tr("Les commandes non annulées du cycle apparaîtront ici.","Non-cancelled orders from the cycle will appear here."))}</div>
     <div class="order-box mt-2"><b class="small">ℹ️ ${tr("Règle","Rule")} :</b> <span class="small muted">${tr("le PDF global reprend le document complet de chaque commande, classé par ordre alphabétique du client. Il ne contient aucune donnée interne (prix Chine, marges).","The global PDF includes the full document for each order, sorted alphabetically by client. It contains no internal data (China prices, margins).")}</span></div>`);
 }
 function printOrdersByCycle(cycleId){
   const cycle = db.cycles.find(c=>c.id===cycleId);
   if(!cycle) return;
-  const orders = db.orders.filter(o=>o.cycleId===cycleId && isEligible(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
-  if(!orders.length) return toast(tr("Aucune commande éligible.","No eligible order."), "error");
+  const orders = db.orders.filter(o=>o.cycleId===cycleId && !isCancelled(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
+  if(!orders.length) return toast(tr("Aucune commande.","No order."), "error");
   const blocks = orders.map((o,i)=>{
     const u = db.users.find(x=>x.id===o.clientId);
-    const paid = netPaid(o.id);
-    const rows = o.items.map(it=>`<tr><td>${esc(it.name)}</td><td>${esc(orderItemVariant(it))}</td><td class="r">${it.qty}</td><td class="r">${money(it.priceClient)}</td><td class="r">${money(it.priceClient*it.qty)}</td></tr>`).join("");
+    const paid = Math.max(0,netPaid(o.id));
+    const status = payLabelFromPaid(o.total,paid);
+    const subtotal = sum(o.items,it=>it.priceClient*it.qty);
+    const rows = o.items.map(it=>`<tr><td class="photo-cell">${printPhotoHTML(it)}</td><td><b>${esc(it.name)}</b>${it.code?`<br><small>${esc(it.code)}</small>`:""}</td><td><div class="doc-desc">${esc(orderItemDescription(it)||"—")}</div></td><td>${esc(orderItemVariant(it))}</td><td class="r">${it.qty}</td><td class="r">${money(it.priceClient)}</td><td class="r"><b>${money(it.priceClient*it.qty)}</b></td></tr>`).join("");
     return `<div class="client-doc-block ${i>0?"page-break":""}"><div class="print-section-title">${tr("Commande","Order")} ${esc(o.ref)} — ${esc(o.clientName||(u?u.name:"—"))}</div>
-      <div class="print-meta"><div><b>${t("Client")} :</b> ${esc(o.clientName||(u?u.name:"—"))}</div><div><b>${t("Téléphone")} :</b> ${esc(o.clientPhone||(u?u.phone:"—"))}</div><div><b>${t("Date")} :</b> ${esc(fmtDate(o.createdAt))}</div><div><b>${t("Cycle")} :</b> ${esc(cycleName(o.cycleId))}</div></div>
-      <table class="doc-table"><thead><tr><th>${t("Produit")}</th><th>${t("Variantes")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix unitaire")}</th><th class="r">${t("Sous-total")}</th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="doc-total">${t("Total")} : ${money(o.total)}</div><div class="print-meta" style="margin-top:10px"><div><b>${t("Montant payé")} :</b> ${money(paid)}</div><div><b>${t("Solde restant")} :</b> ${money(orderBalance(o))}</div></div></div>`;
+      <div class="print-meta"><div><b>${t("Client")} :</b> ${esc(o.clientName||(u?u.name:"—"))}</div><div><b>${t("Téléphone")} :</b> ${esc(o.clientPhone||(u?u.phone:"—"))}</div><div><b>${t("Date")} :</b> ${esc(fmtDate(o.createdAt))}</div><div><b>${t("Cycle")} :</b> ${esc(cycleName(o.cycleId))}</div><div><b>${tr("Statut de paiement","Payment status")} :</b> ${esc(status)}</div>${o.updatedAt?`<div><b>${tr("Dernière modification","Last updated")} :</b> ${esc(fmtDateTime(o.updatedAt))}</div>`:""}</div>
+      <table class="doc-table doc-order-table"><thead><tr><th class="photo-cell">${t("Photo")}</th><th>${t("Produit")}</th><th>${t("Description")}</th><th>${t("Variantes")}</th><th class="r">${t("Quantité")}</th><th class="r">${tr("Prix unitaire client","Client unit price")}</th><th class="r">${t("Total")}</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="doc-total">${tr("Sous-total","Subtotal")} : ${money(subtotal)}</div>
+      <div class="doc-total" style="border-top:0;padding-top:0">${tr("Montant total","Total")} : ${money(o.total)}</div>
+      <div class="print-meta" style="margin-top:10px"><div><b>${t("Montant payé")} :</b> ${money(paid)}</div><div><b>${t("Solde restant")} :</b> ${money(orderBalance(o))}</div><div><b>${tr("Statut de paiement","Payment status")} :</b> ${esc(status)}</div></div></div>`;
   }).join("");
   printDoc(tr("Commandes par cycle","Orders by cycle"), `
-    <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle.name)}</div><div><b>${tr("Période","Period")} :</b> ${esc(fmtDate(cycle.start))} → ${esc(fmtDate(cycle.end))}</div><div><b>${tr("Commandes incluses","Included orders")} :</b> ${orders.length}</div><div><b>${t("Total général")} :</b> ${money(sum(orders,o=>o.total))}</div></div>
+    <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle.name)}</div><div><b>${tr("Période","Period")} :</b> ${esc(fmtDate(cycle.start))} → ${esc(fmtDate(cycle.end))}</div><div><b>${tr("Commandes incluses","Included orders")} :</b> ${orders.length}</div><div><b>${t("Total général")} :</b> ${money(sum(orders,o=>o.total))}</div><div><b>${t("Montant payé")} :</b> ${money(sum(orders,o=>Math.max(0,netPaid(o.id))))}</div><div><b>${t("Solde restant")} :</b> ${money(sum(orders,o=>orderBalance(o)))}</div></div>
     ${blocks}
-    <p class="doc-note">${tr("Document interne SAFEL GROUPAGE. Seules les commandes entièrement payées, non annulées et non intégralement remboursées sont incluses. Aucune donnée d'achat interne n'apparaît dans ce document.","SAFEL GROUPAGE internal document. Only fully paid, non-cancelled and non-fully-refunded orders are included. No internal purchase data appears in this document.")}</p>`);
+    <p class="doc-note">${tr("Document SAFEL GROUPAGE. Toutes les commandes non annulées du cycle sont incluses, avec leur statut de paiement. Aucune donnée d'achat interne n'apparaît dans ce document.","SAFEL GROUPAGE document. All non-cancelled orders from the cycle are included, with their payment status. No internal purchase data appears in this document.")}</p>`);
 }
 
 /* =========================================================
