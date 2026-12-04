@@ -1,6 +1,6 @@
 ﻿/* SAFEL GROUPAGE V4 â€” service worker */
-const CACHE = "safel-groupage-v4-13";
-const ASSETS = ["./", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./logo-safel.png"];
+const CACHE = "safel-groupage-v4-14";
+const ASSETS = ["./", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./logo-safel.png", "./logo-safel-card.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(ASSETS)).catch(() => {}));
