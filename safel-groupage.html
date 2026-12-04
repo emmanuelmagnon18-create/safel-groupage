@@ -888,6 +888,8 @@ function migrate(d){
     }
     if(typeof p.hidden !== "boolean") p.hidden = false;
     p.custom = Array.isArray(p.custom)?p.custom:["","",""];
+    const mq = Number(p.minQty);
+    p.minQty = (Number.isInteger(mq) && mq > 0) ? Math.min(mq,99) : 1;
   });
   d.orders.forEach(o=>{
     if(typeof o.cancelled !== "boolean") o.cancelled = o.status === "Annulée";
