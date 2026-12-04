@@ -475,6 +475,14 @@ const LS_CART = "safel_groupage_cart_v4_";
 const LS_LANG = "safel_groupage_lang_v1";
 const PAY_METHODS = ["TMoney","Flooz","Espèces"];
 const ROLES = {superadmin:"Super administrateur",admin:"Administrateur",comptable:"Comptable",agent:"Agent d'achat",entrepot:"Agent d'entrepôt",client:"Client"};
+const ROLE_HELP = {
+  superadmin: ["Tous les droits, y compris la création et la gestion des comptes.","All rights, including account creation and management."],
+  admin: ["Administration complète, sauf la gestion des utilisateurs.","Full administration, except user management."],
+  comptable: ["Paiements, taxes, encaissements et récapitulatif financier.","Payments, taxes, collections and financial summary."],
+  agent: ["Cycles, produits, commandes et arrivages.","Cycles, products, orders and arrivals."],
+  entrepot: ["Commandes, arrivages et récupération des colis.","Orders, arrivals and package collection."],
+  client: ["Espace client : catalogue, commandes, paiements, taxes et colis.","Client space: catalog, orders, payments, taxes and packages."]
+};
 
 const ADMIN_PAGES = [
   {route:"admin/dashboard",icon:"📊",label:"Tableau de bord"},
@@ -661,6 +669,7 @@ let productPhotoDraft = [];
 let productVariantDraft = [];
 let adminOrderDraft = {items:[]};
 let pvDraft = {productId:null, lines:[]};
+let lastCreatedAccount = null;
 
 function seedDB(){
   const now = nowISO();
@@ -3542,9 +3551,11 @@ function viewUsers(){
   }).join("");
   const editableRoles = ["admin","comptable","agent","entrepot"];
   const permRows = ADMIN_PAGES.filter(p=>p.route!=="admin/users").map(p=>`<tr><td><b>${esc(t(p.label))}</b><br><small class="muted">${esc(p.route)}</small></td>${editableRoles.map(r=>`<td class="t-center"><input type="checkbox" class="perm-check" data-role="${r}" data-route="${p.route}" ${(db.settings.permissions[r]||[]).includes(p.route)?"checked":""} ${me.role!=="superadmin"?"disabled":""}></td>`).join("")}</tr>`).join("");
+  const headActions = `${me.role==="superadmin"?`<button class="btn btn-red" onclick="${cloudEnabled?'openCreateUserForm()':'openUserForm()'}">＋ ${tr("Nouvel utilisateur","New user")}</button>`:""}${cloudEnabled?`<a class="btn btn-outline" href="https://supabase.com/dashboard/project/gbqyxeixevcexgqwmcpc/auth/users" target="_blank" rel="noopener">☁️ ${tr("Comptes Supabase","Supabase users")}</a>`:""}`;
   $("#app").innerHTML = shell("admin/users", `
-    ${pageHead(t("Utilisateurs et permissions"),tr("Comptes internes, rôles et accès configurables.","Internal accounts, roles and configurable access."),cloudEnabled?`<a class="btn btn-outline" href="https://supabase.com/dashboard/project/gbqyxeixevcexgqwmcpc/auth/users" target="_blank" rel="noopener">☁️ ${tr("Comptes Supabase","Supabase users")}</a>`:`<button class="btn btn-red" onclick="openUserForm()">＋ ${tr("Nouvel utilisateur interne","New internal user")}</button>`)}
+    ${pageHead(t("Utilisateurs et permissions"),tr("Comptes internes, rôles et accès configurables.","Internal accounts, roles and configurable access."),headActions)}
     <div class="kpi-grid"><div class="kpi"><div class="k-label">👥 ${t("Clients")}</div><div class="k-value">${db.users.filter(u=>u.role==="client").length}</div></div><div class="kpi blue"><div class="k-label">🧑‍💼 ${tr("Équipe interne","Internal team")}</div><div class="k-value">${db.users.filter(u=>u.role!=="client").length}</div></div><div class="kpi green"><div class="k-label">🆕 ${tr("Ce mois","This month")}</div><div class="k-value">${db.users.filter(u=>new Date(u.createdAt).getMonth()===new Date().getMonth()).length}</div></div></div>
+    ${me.role==="superadmin"?`<div class="order-box" style="background:#f7faff;border-color:#dbe6f7;margin-bottom:16px"><b class="small">＋ ${tr("Créer un compte de connexion","Create a login account")}</b><p class="small muted">${tr("Choisissez l'email, le mot de passe temporaire et le rôle. Le compte est actif immédiatement. Les clients sans compte créés via une commande restent des invités.","Choose the email, temporary password and role. The account is active immediately. Guest clients created through an order remain guests.")}</p></div>`:""}
     <div class="card"><div class="table-wrap"><table class="data"><thead><tr><th>${t("Utilisateur")}</th><th>${t("Statut")}</th><th>${tr("Inscription","Registered")}</th><th class="t-center">${t("Commandes")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <div class="section-title">🔐 ${tr("Permissions par rôle","Permissions by role")}</div>
     <div class="card"><div class="table-wrap"><table class="data"><thead><tr><th>${tr("Section","Section")}</th>${editableRoles.map(r=>`<th class="t-center">${esc(t(ROLES[r]))}</th>`).join("")}</tr></thead><tbody>${permRows}</tbody></table></div></div>
@@ -3563,13 +3574,122 @@ function savePermissions(){
   logAction(tr("Permissions mises à jour","Permissions updated"));
   saveDB(); render(); toast(tr("Permissions enregistrées.","Permissions saved."));
 }
+function roleHelp(role){
+  const v = ROLE_HELP[role];
+  return v ? tr(v[0],v[1]) : "";
+}
+function generateTempPassword(){
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  let out = "SG-";
+  if(window.crypto && crypto.getRandomValues){
+    const buf = new Uint32Array(8);
+    crypto.getRandomValues(buf);
+    buf.forEach(n=>{ out += chars[n % chars.length]; });
+  }else{
+    for(let i=0;i<8;i++) out += chars[Math.floor(Math.random()*chars.length)];
+  }
+  return out + "!";
+}
+function openCreateUserForm(){
+  const me = currentUser();
+  if(!me || me.role!=="superadmin") return toast(tr("Seul un super administrateur peut créer un compte.","Only a super administrator can create an account."), "error");
+  if(!cloudEnabled || !sbc) return toast(tr("La création de compte nécessite la connexion cloud.","Account creation requires the cloud connection."), "error");
+  const roles = ["client","agent","entrepot","comptable","admin","superadmin"];
+  const pwd = generateTempPassword();
+  openModal(tr("Nouvel utilisateur","New user"), `
+    <form id="create-user-form" onsubmit="return createUserAccount(event)">
+      <div class="field"><label>${t("Nom complet")}</label><input class="input" name="name" required placeholder="${tr("Ex. Awa Diallo","e.g. Awa Diallo")}" autocomplete="off"></div>
+      <div class="field-row">
+        <div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" required placeholder="employe@safel.tg" autocomplete="off"></div>
+        <div class="field"><label>${t("Téléphone")} <span class="muted" style="text-transform:none;font-weight:600">(${tr("facultatif","optional")})</span></label><input class="input" name="phone" placeholder="+228 90 00 00 00" autocomplete="off"></div>
+      </div>
+      <div class="field-row">
+        <div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role" onchange="document.getElementById('new-role-help').textContent=roleHelp(this.value)">${optionsHTML(roles,"agent",ROLES)}</select></div>
+        <div class="field"><label>${tr("Mot de passe temporaire","Temporary password")}</label><div class="flex gap-1"><input class="input" id="new-user-password" name="password" value="${esc(pwd)}" required minlength="6" autocomplete="new-password"><button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('new-user-password').value=generateTempPassword()">${tr("Générer","Generate")}</button></div></div>
+      </div>
+      <p id="new-role-help" class="help">${roleHelp("agent")}</p>
+      <p class="help">${tr("Le compte est actif immédiatement. Communiquez l'email et le mot de passe à la personne. Elle pourra changer son mot de passe plus tard.","The account is active immediately. Give the email and password to the person. They can change it later.")}</p>
+      ${roles.includes("superadmin")?`<p class="help" style="color:#a35c00">⚠️ ${tr("Le rôle Super administrateur donne tous les droits, y compris la gestion des comptes.","The Super administrator role gives all rights, including account management.")}</p>`:""}
+    </form>`,
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" id="create-user-submit" onclick="document.getElementById('create-user-form').requestSubmit()">${tr("Créer le compte","Create account")}</button>`, null, "narrow");
+}
+async function createUserAccount(e){
+  e.preventDefault();
+  if(!cloudEnabled || !sbc) return false;
+  const f = e.target;
+  const name = f.name.value.trim();
+  const email = f.email.value.trim().toLowerCase();
+  const phone = f.phone.value.trim();
+  const role = f.role.value;
+  const password = f.password.value;
+  if(name.length < 2) return toast(tr("Nom complet requis.","Full name required."), "error");
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast(tr("Email invalide.","Invalid email."), "error");
+  if(phone && phone.replace(/\D/g,"").length < 8) return toast(tr("Téléphone invalide.","Invalid phone."), "error");
+  if(password.length < 6) return toast(tr("Mot de passe de 6 caractères minimum.","Password must be at least 6 characters."), "error");
+  const btn = document.getElementById("create-user-submit");
+  if(btn){ btn.disabled = true; btn.textContent = tr("Création…","Creating…"); }
+  const {data,error} = await sbc.rpc("admin_create_user",{p_name:name,p_email:email,p_phone:phone,p_password:password,p_role:role});
+  if(error){
+    if(btn){ btn.disabled = false; btn.textContent = tr("Créer le compte","Create account"); }
+    const msg = String(error.message || error.details || "");
+    const map = {
+      SUPERADMIN_ONLY: tr("Seul un super administrateur peut créer un compte.","Only a super administrator can create an account."),
+      AUTH_REQUIRED: tr("Session expirée. Reconnectez-vous.","Session expired. Please log in again."),
+      EMAIL_ALREADY_USED: tr("Cet email est déjà utilisé.","This email is already used."),
+      PHONE_ALREADY_USED: tr("Ce numéro de téléphone est déjà utilisé.","This phone number is already used."),
+      PASSWORD_TOO_SHORT: tr("Mot de passe de 6 caractères minimum.","Password must be at least 6 characters."),
+      INVALID_EMAIL: tr("Email invalide.","Invalid email."),
+      INVALID_PHONE: tr("Téléphone invalide.","Invalid phone."),
+      INVALID_ROLE: tr("Rôle invalide.","Invalid role."),
+      NAME_REQUIRED: tr("Nom complet requis.","Full name required.")
+    };
+    toast(map[msg] || (tr("Création impossible : ","Creation failed: ") + msg), "error");
+    return false;
+  }
+  lastCreatedAccount = {name:data?.name||name,email:data?.email||email,password,role:data?.role||role};
+  closeModal();
+  const refreshed = await refreshCloudData();
+  render();
+  if(refreshed) toast(tr("Compte créé avec succès.","Account created successfully."));
+  else toast(tr("Compte créé. Rechargez la page pour actualiser la liste.","Account created. Reload the page to refresh the list."), "info");
+  openCreatedAccountModal();
+  return false;
+}
+function openCreatedAccountModal(){
+  const a = lastCreatedAccount;
+  if(!a) return;
+  openModal(tr("Compte créé","Account created"), `
+    <div class="order-box" style="background:#f0fdf7;border-color:#b7ebd3">
+      <b class="small" style="color:#067a52">✅ ${tr("Le compte est prêt.","The account is ready.")}</b>
+      <p class="small muted mt-1">${tr("Communiquez ces identifiants à la personne concernée.","Share these credentials with the person.")}</p>
+      <div class="pay-line"><span>${t("Nom complet")}</span><b>${esc(a.name)}</b></div>
+      <div class="pay-line"><span>${t("Email")}</span><b>${esc(a.email)}</b></div>
+      <div class="pay-line"><span>${tr("Mot de passe","Password")}</span><b>${esc(a.password)}</b></div>
+      <div class="pay-line"><span>${tr("Rôle","Role")}</span><b>${esc(t(ROLES[a.role]||a.role))}</b></div>
+    </div>
+    <p class="help">${tr("La personne peut se connecter dès maintenant avec son email et ce mot de passe. Pour des raisons de sécurité, demandez-lui de le changer après la première connexion.","The person can log in now with their email and this password. For security, ask them to change it after the first login.")}</p>`,
+    `<button class="btn btn-outline" onclick="copyCreatedAccount()">${tr("Copier les identifiants","Copy credentials")}</button><button class="btn btn-red" onclick="closeModal()">${t("Fermer")}</button>`, null, "narrow");
+}
+function copyCreatedAccount(){
+  const a = lastCreatedAccount;
+  if(!a) return;
+  const text = `SAFEL GROUPAGE\nNom : ${a.name}\nEmail : ${a.email}\nMot de passe : ${a.password}\nRôle : ${t(ROLES[a.role]||a.role)}`;
+  const done = () => toast(tr("Identifiants copiés.","Credentials copied."));
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(()=>{});
+  }else{
+    const ta = document.createElement("textarea");
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try{ document.execCommand("copy"); done(); }catch(e){}
+    ta.remove();
+  }
+}
 function openUserForm(id){
   const me = currentUser();
   if(cloudEnabled && !id){ toast(tr("Les comptes se créent via Supabase Auth. Les clients s'inscrivent eux-mêmes ; les comptes internes se créent depuis le tableau de bord Supabase.","Accounts are created via Supabase Auth. Clients register themselves; internal accounts are created from the Supabase dashboard."), "info"); return; }
   const u = id ? db.users.find(x=>x.id===id) : null;
   const allowedRoles = Object.keys(ROLES).filter(r=>{
-    if(u && u.role==="client") return r==="client";
-    if(r==="client") return false;
+    if(u && u.noLogin) return r==="client";
     if(r==="superadmin" && me.role!=="superadmin") return false;
     return true;
   });
@@ -3577,10 +3697,10 @@ function openUserForm(id){
   openModal(u?tr("Modifier l'utilisateur","Edit user"):tr("Nouvel utilisateur interne","New internal user"), `
     <form id="user-form" onsubmit="return saveUser(event,'${u?u.id:""}')">
       <div class="field"><label>${t("Nom complet")}</label><input class="input" name="name" value="${esc(u?u.name:"")}" required></div>
-      <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u?u.email||"":"")}" placeholder="${tr("facultatif","optional")}" ${cloudEnabled?"readonly":""}></div><div class="field"><label>${t("Téléphone")}</label><input class="input" name="phone" value="${esc(u?u.phone||"":"")}" required></div></div>
+      <div class="field-row"><div class="field"><label>${t("Email")}</label><input class="input" type="email" name="email" value="${esc(u?u.email||"":"")}" placeholder="${tr("facultatif","optional")}" ${cloudEnabled?"readonly":""}></div><div class="field"><label>${t("Téléphone")} <span class="muted" style="text-transform:none;font-weight:600">(${tr("facultatif","optional")})</span></label><input class="input" name="phone" value="${esc(u?u.phone||"":"")}"></div></div>
       <div class="field-row"><div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role">${optionsHTML(allowedRoles,role,ROLES)}</select></div>${cloudEnabled?`<div class="field"><label>${tr("Mot de passe","Password")}</label><div class="input" style="background:#f7faf9">${tr("Géré par Supabase Auth","Managed by Supabase Auth")}</div></div>`:`<div class="field"><label>${u?tr("Nouveau mot de passe (optionnel)","New password (optional)"):t("Mot de passe")}</label><input class="input" type="password" name="password" ${u?"":"required"} minlength="4" placeholder="${u?tr("Laisser vide pour conserver","Leave blank to keep"):tr("4 caractères min.","4 characters min.")}"></div>`}</div>
       <div class="field"><label>${tr("Langue","Language")}</label><select class="input" name="lang"><option value="fr" ${!u||u.lang!=="en"?"selected":""}>Français</option><option value="en" ${u&&u.lang==="en"?"selected":""}>English</option></select></div>
-      <p class="help">${tr("Les utilisateurs internes ont accès à l'administration selon leur rôle et les permissions configurées.","Internal users access administration according to their role and configured permissions.")}</p>
+      <p class="help">${u&&u.noLogin?tr("Ce client a été créé sans compte de connexion. Son rôle reste Client. Pour lui donner un accès, créez un compte avec son email via « Nouvel utilisateur ».","This client was created without a login account. Their role remains Client. To give access, create an account with their email using “New user”."):tr("Les utilisateurs internes ont accès à l'administration selon leur rôle et les permissions configurées.","Internal users access administration according to their role and configured permissions.")}</p>
     </form>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" onclick="document.getElementById('user-form').requestSubmit()">${t("Enregistrer")}</button>`);
 }
@@ -3592,10 +3712,11 @@ function saveUser(e, id){
   const target = id ? db.users.find(x=>x.id===id) : null;
   if(target && target.role==="superadmin" && me.role!=="superadmin") return toast(tr("Seul un super administrateur peut modifier ce compte.","Only a super administrator can edit this account."), "error");
   if(!name) return toast(tr("Nom requis.","Name required."), "error");
-  if(phone.replace(/[^\d]/g,"").length<8) return toast(tr("Téléphone invalide.","Invalid phone."), "error");
+  if(phone && phone.replace(/[^\d]/g,"").length<8) return toast(tr("Téléphone invalide.","Invalid phone."), "error");
   if(email && db.users.some(x=>x.id!==id && String(x.email||"").toLowerCase()===email)) return toast(tr("Email déjà utilisé.","Email already used."), "error");
-  if(db.users.some(x=>x.id!==id && normPhone(x.phone)===normPhone(phone))) return toast(tr("Téléphone déjà utilisé.","Phone already used."), "error");
+  if(phone && db.users.some(x=>x.id!==id && normPhone(x.phone)===normPhone(phone))) return toast(tr("Téléphone déjà utilisé.","Phone already used."), "error");
   if(role==="superadmin" && me.role!=="superadmin") return toast(tr("Seul un super administrateur peut attribuer ce rôle.","Only a super administrator can grant this role."), "error");
+  if(target && target.noLogin && role!=="client") return toast(tr("Ce client n'a pas de compte de connexion. Créez un compte via « Nouvel utilisateur ».","This client has no login account. Create an account using “New user”."), "error");
   if(id){
     const u = db.users.find(x=>x.id===id);
     if(u.role==="superadmin" && role!=="superadmin" && db.users.filter(x=>x.role==="superadmin").length<=1) return toast(tr("Impossible de retirer le dernier super administrateur.","Cannot remove the last super administrator."), "error");
