@@ -483,10 +483,11 @@ const LS_SESSION = "safel_groupage_session_v1";
 const LS_CART = "safel_groupage_cart_v4_";
 const LS_LANG = "safel_groupage_lang_v1";
 const PAY_METHODS = ["TMoney","Flooz","Espèces"];
-const ROLES = {superadmin:"Super administrateur",admin:"Administrateur",comptable:"Comptable",agent:"Agent d'achat",entrepot:"Agent d'entrepôt",client:"Client"};
+const ROLES = {superadmin:"Super administrateur",admin:"Administrateur",secretaire:"Secrétaire",comptable:"Comptable",agent:"Agent d'achat",entrepot:"Agent d'entrepôt",client:"Client"};
 const ROLE_HELP = {
   superadmin: ["Tous les droits, y compris la création et la gestion des comptes.","All rights, including account creation and management."],
   admin: ["Administration complète, sauf la gestion des utilisateurs.","Full administration, except user management."],
+  secretaire: ["Fiches produits, commandes clients, arrivages et taxes — sans prix Chine ni marges.","Product sheets, client orders, arrivals and taxes — without China prices or margins."],
   comptable: ["Paiements, taxes, encaissements et récapitulatif financier.","Payments, taxes, collections and financial summary."],
   agent: ["Cycles, produits, commandes et arrivages.","Cycles, products, orders and arrivals."],
   entrepot: ["Commandes, arrivages et récupération des colis.","Orders, arrivals and package collection."],
@@ -523,9 +524,11 @@ const CLIENT_PAGES = [
   {route:"notifications",icon:"🔔",label:"Notifications"},
   {route:"profile",icon:"👤",label:"Mon profil"}
 ];
+const SECRETARY_PAGES = ADMIN_PAGES.filter(p=>["admin/products","admin/orders","admin/orders-cycle","admin/arrivals","admin/taxes","admin/pickups"].includes(p.route));
 const DEFAULT_PERMISSIONS = {
   superadmin: ADMIN_PAGES.map(p=>p.route),
   admin: ADMIN_PAGES.map(p=>p.route).filter(r=>r!=="admin/users"),
+  secretaire: SECRETARY_PAGES.map(p=>p.route),
   comptable: ["admin/dashboard","admin/orders","admin/payments","admin/orders-cycle","admin/arrivals","admin/taxes","admin/recap","admin/stats"],
   agent: ["admin/dashboard","admin/cycles","admin/products","admin/orders","admin/arrivals"],
   entrepot: ["admin/dashboard","admin/orders","admin/arrivals","admin/pickups"]
@@ -552,7 +555,7 @@ const EN = {
   "Arrivage":"Arrival","Sélection des produits arrivés":"Select arrived products","Produits arrivés":"Arrived products","Quantités allouées":"Allocated quantities","Quantités non allouées":"Unallocated quantities","Notifications WhatsApp":"WhatsApp notifications","Paiement des taxes":"Tax payment","Suivi des récupérations":"Pickup tracking","PDF global":"Global PDF","PDF individuels":"Individual PDFs",
   "Commande":"Order","Tout":"All","Quantité taxée":"Taxed quantity",
   "Colis à récupérer":"Packages to collect","Produits disponibles":"Available products",
-  "Super administrateur":"Super administrator","Administrateur":"Administrator","Comptable":"Accountant","Agent d'achat":"Purchasing agent","Agent d'entrepôt":"Warehouse agent"
+  "Super administrateur":"Super administrator","Administrateur":"Administrator","Secrétaire":"Secretary","Comptable":"Accountant","Agent d'achat":"Purchasing agent","Agent d'entrepôt":"Warehouse agent"
 };
 let LANG = localStorage.getItem(LS_LANG) || "fr";
 function t(fr){ return LANG === "en" ? (EN[fr] || fr) : fr; }
@@ -593,6 +596,18 @@ const firstOpenCycle = () => (db.cycles.find(c=>c.status==="open" && !c.archived
 const cycleName = (id) => { const c = db.cycles.find(x=>x.id===id); return c ? c.name : "—"; };
 const clientName = (id) => { const u = db.users.find(x=>x.id===id); return u ? u.name : "—"; };
 const productById = (id) => db.products.find(p=>p.id===id);
+function minQtyOf(p){ const n = parseInt(p && p.minQty, 10); return Number.isFinite(n) && n > 0 ? n : 1; }
+function cartQtyForProduct(productId){
+  return sum(cart.filter(x=>x.productId===productId), x=>Number(x.qty)||0);
+}
+function cartMinIssues(){
+  const ids = Array.from(new Set(cart.map(x=>x.productId)));
+  return ids.map(id=>({id,product:productById(id),qty:cartQtyForProduct(id)}))
+    .filter(x=>x.product && x.qty>0 && x.qty<minQtyOf(x.product));
+}
+function minQtyMessage(p){
+  return tr(`Ce produit doit être commandé à partir de ${minQtyOf(p)} unités. Veuillez augmenter la quantité pour continuer.`,`This product must be ordered in a quantity of at least ${minQtyOf(p)} units. Please increase the quantity to continue.`);
+}
 
 function toast(msg, type="success"){
   const el = document.createElement("div");
@@ -662,6 +677,18 @@ function isEligible(order){
 function canSeeCosts(){
   const u = currentUser();
   return !!u && ["superadmin","admin","comptable","agent"].includes(u.role);
+}
+function hasKnownChinaPrice(v){ return v!==null && v!==undefined && v!=="" && Number.isFinite(Number(v)); }
+function orderCostInfo(order){
+  let cost = 0, missing = 0;
+  (order && order.items || []).forEach(it=>{
+    if(hasKnownChinaPrice(it.priceChina)) cost += Number(it.priceChina) * (Number(it.qty)||0);
+    else missing++;
+  });
+  return {cost, missing};
+}
+function ordersCostInfo(orders){
+  return (orders||[]).reduce((acc,o)=>{ const x=orderCostInfo(o); acc.cost+=x.cost; acc.missing+=x.missing; return acc; },{cost:0,missing:0});
 }
 function variantLabelFromSelections(selections){
   if(!selections) return "";
@@ -1210,7 +1237,12 @@ function migrateLegacyCarts(){
 }
 
 /* ---------- Auth ---------- */
-function defaultRoute(u){ return u && u.role !== "client" ? "admin/dashboard" : "home"; }
+function defaultRoute(u){
+  if(!u) return "home";
+  if(u.role === "client") return "home";
+  if(u.role === "secretaire") return (SECRETARY_PAGES.find(p=>can(p.route,u.role)) || SECRETARY_PAGES[0]).route;
+  return "admin/dashboard";
+}
 const normPhone = (v) => String(v||"").replace(/[^\d+]/g,"");
 function findByIdentifier(identifier){
   const id = String(identifier||"").trim().toLowerCase();
@@ -1417,6 +1449,7 @@ function can(route, role){
   if(!r) return false;
   if(r === "client") return CLIENT_PAGES.some(p=>p.route===route) || route.startsWith("product/");
   if(route === "admin/users") return r === "superadmin";
+  if(r === "secretaire") return SECRETARY_PAGES.some(p=>p.route===route) && (db.settings.permissions.secretaire || []).includes(route);
   return (db.settings.permissions[r] || []).includes(route);
 }
 function navFor(role){
@@ -1896,7 +1929,7 @@ function viewProductPage(id){
         <div class="pd-code">${esc(p.category||"Général")} · ${esc(p.code)}</div>
         <h1 class="pd-title">${esc(p.name)}</h1>
         <div class="pd-price">${money(p.priceClient)}</div>
-        <div class="flex gap-1 wrap">${p.available?badge(tr("Disponible","Available"),"green"):badge(t("Indisponible"),"red")} ${cycle?badge(cycle.status==="open"?t("Ouvert"):t("Fermé"),cycle.status==="open"?"green":"gray"):""} ${p.featured?badge("⭐ "+tr("En avant","Featured"),"amber"):""}</div>
+        <div class="flex gap-1 wrap">${p.available?badge(tr("Disponible","Available"),"green"):badge(t("Indisponible"),"red")} ${cycle?badge(cycle.status==="open"?t("Ouvert"):t("Fermé"),cycle.status==="open"?"green":"gray"):""} ${p.featured?badge("⭐ "+tr("En avant","Featured"),"amber"):""} ${badge(tr("Commande minimum","Minimum order")+" : "+minQtyOf(p)+" "+tr("unité(s)","unit(s)"),"navy")}</div>
         <p class="pd-desc">${esc(p.description||"")}</p>
         ${(p.variantGroups||[]).length?`<div class="char-chips">${p.variantGroups.map(g=>`<span class="char-chip"><b>${esc(g.name)}</b> : ${esc(g.values.join(", "))}</span>`).join("")}</div>`:""}
         <div id="pv-box">${pvBoxHTML(p,readOnly)}</div>
@@ -1924,6 +1957,7 @@ function pvBoxHTML(p, readOnly){
       <button class="remove-x vl-del" title="${t("Supprimer")}" onclick="pvRemoveLine(${idx})" ${lines.length<=1||readOnly?"disabled style='opacity:.25'":""}>✕</button>
     </div>`).join("")}
     <div class="variant-total"><span>${t("Total")}</span><b id="pv-total">${money(sum(lines,l=>l.qty*p.priceClient))}</b></div>
+    <p class="pd-note" style="margin-top:6px">${tr("Commande minimum","Minimum order")} : <b>${minQtyOf(p)} ${tr("unité(s)","unit(s)")}</b>. ${tr("Le total de toutes les variantes de ce produit doit atteindre ce seuil.","The total across all variants of this product must reach this threshold.")}</p>
     <button class="btn btn-red btn-block mt-2" onclick="pvAddToCart()" ${readOnly?"disabled":""}>🛒 ${t("Ajouter au panier")}</button>
   </div>`;
 }
@@ -1951,6 +1985,8 @@ function pvAddToCart(){
   const cycle = db.cycles.find(c=>c.id===p.cycleId);
   if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Ce cycle est fermé.","This cycle is closed."), "error");
   if(!p.available) return toast(tr("Produit indisponible.","Product unavailable."), "error");
+  const draftQty = sum(pvDraft.lines,l=>l.qty);
+  if(cartQtyForProduct(p.id) + draftQty < minQtyOf(p)) return toast(minQtyMessage(p), "error");
   const cartCycle = cart.length ? (productById(cart[0].productId)||{}).cycleId : null;
   if(cartCycle && cartCycle!==p.cycleId){
     if(!confirm(tr("Votre panier contient des produits d'un autre cycle. Le remplacer ?","Your cart contains products from another cycle. Replace it?"))) return;
@@ -1972,13 +2008,14 @@ function viewCartPage(){
   const items = cartDetailed();
   const u = currentUser();
   const cycle = items.length ? db.cycles.find(c=>c.id===items[0].product.cycleId) : null;
-  const canOrder = cycle && !cycle.archived && cycle.status==="open";
+  const issues = cartMinIssues();
+  const canOrder = cycle && !cycle.archived && cycle.status==="open" && !issues.length;
   const rows = items.map((it,i)=>`
     <div class="cart-row">
       <div class="ci">${mediaHTML(it.product)}</div>
       <div class="cm">
         <b>${esc(it.product.name)}</b>
-        <small>${esc(variantLabelFromSelections(it.selections)||"—")} · ${money(it.product.priceClient)}</small>
+        <small>${esc(variantLabelFromSelections(it.selections)||"—")} · ${money(it.product.priceClient)} · ${tr("Min.","Min.")} ${minQtyOf(it.product)}</small>
         <div class="stepper"><button onclick="changeCartQty(${i},-1)">−</button><span>${it.qty}</span><button onclick="changeCartQty(${i},1)">+</button></div>
       </div>
       <div><div class="cp">${money(it.lineTotal)}</div><button class="remove-x" onclick="removeCartItem(${i})">✕</button></div>
@@ -1993,7 +2030,8 @@ function viewCartPage(){
         ${cycle?`<div class="pay-line"><span>${t("Cycle")}</span><b>${esc(cycle.name)}</b></div>`:""}
         <div class="pay-line"><span>${tr("Articles","Items")}</span><b>${cartCount()}</b></div>
         <div class="cart-total" style="margin-top:10px"><span>${t("Total")}</span><span class="amount">${money(cartTotal())}</span></div>
-        ${canOrder?`<button class="btn btn-red btn-block" onclick="openCheckout()">${t("Valider ma commande")} →</button>`:`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">🔒 ${tr("Ce cycle est fermé. Vous pouvez consulter le panier mais pas valider.","This cycle is closed. You can view the cart but not checkout.")}</b></div>`}
+        ${issues.length?`<div class="order-box" style="background:#fff7ed;border-color:#fed7aa"><b class="small" style="color:#9a3412">⚠️ ${tr("Quantité minimale non atteinte","Minimum quantity not reached")}</b><p class="small muted">${issues.map(x=>`${esc(x.product.name)} : ${x.qty} / ${minQtyOf(x.product)} ${tr("unité(s)","unit(s)")}`).join("<br>")}</p><p class="small muted">${tr("Augmentez les quantités pour pouvoir valider la commande.","Increase the quantities to be able to check out.")}</p></div>`:""}
+        ${canOrder?`<button class="btn btn-red btn-block" onclick="openCheckout()">${t("Valider ma commande")} →</button>`:issues.length?``:`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">🔒 ${tr("Ce cycle est fermé. Vous pouvez consulter le panier mais pas valider.","This cycle is closed. You can view the cart but not checkout.")}</b></div>`}
         <p class="print-hint" style="text-align:center">${tr("La commande est enregistrée immédiatement, sans paiement obligatoire.","The order is saved immediately, with no payment required.")}</p>
       </div>
     </div>`:`<div class="card">${emptyState("🛒",t("Votre panier est vide"),tr("Ajoutez des produits depuis le catalogue pour commencer.","Add products from the catalog to get started."))}</div>`}`);
@@ -2001,6 +2039,8 @@ function viewCartPage(){
 function openCheckout(){
   const items = cartDetailed();
   if(!items.length) return toast(tr("Votre panier est vide.","Your cart is empty."), "error");
+  const issues = cartMinIssues();
+  if(issues.length) return toast(minQtyMessage(issues[0].product), "error");
   const u = currentUser();
   const cycle = db.cycles.find(c=>c.id===items[0].product.cycleId);
   if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Aucun cycle ouvert : commande impossible.","No open cycle: cannot order."), "error");
@@ -2037,6 +2077,8 @@ async function placeOrder(e){
   if(!name || !phone) return toast(tr("Nom et téléphone requis.","Name and phone required."), "error");
   const items = cartDetailed();
   if(!items.length) return toast(tr("Panier vide.","Cart empty."), "error");
+  const issues = cartMinIssues();
+  if(issues.length) return toast(minQtyMessage(issues[0].product), "error");
   const cycle = db.cycles.find(c=>c.id===items[0].product.cycleId);
   if(!cycle || cycle.archived || cycle.status!=="open") return toast(tr("Le cycle est fermé.","The cycle is closed."), "error");
   for(const it of items){
@@ -2051,7 +2093,7 @@ async function placeOrder(e){
     const {data,error} = await sbc.rpc("create_order",{p_items:items.map(it=>({productId:it.product.id,qty:it.qty,selections:it.selections}))});
     if(error){
       const msg = String(error.message||"");
-      const friendly = msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):msg.includes("MIXED_CYCLES")?tr("Les produits du panier appartiennent à plusieurs cycles.","Cart products belong to different cycles."):tr("Commande impossible : ","Order failed: ")+msg;
+      const friendly = msg.includes("MIN_QTY_NOT_MET")?tr("La quantité minimale d'un produit n'est pas atteinte.","A product's minimum quantity is not reached."):msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):msg.includes("MIXED_CYCLES")?tr("Les produits du panier appartiennent à plusieurs cycles.","Cart products belong to different cycles."):tr("Commande impossible : ","Order failed: ")+msg;
       toast(friendly, "error"); return false;
     }
     cart = []; saveCart();
@@ -2238,7 +2280,7 @@ function orderEditLineHTML(line, idx){
   }).join("");
   return `<div class="order-box">
     <div class="flex between center gap-1 wrap">
-      <div class="thumb-text"><span class="mini-thumb">${mediaHTML(p)}</span><div><b>${esc(p.name)}</b><small>${esc(p.code||"")} · ${money(p.priceClient)}</small></div></div>
+      <div class="thumb-text"><span class="mini-thumb">${mediaHTML(p)}</span><div><b>${esc(p.name)}</b><small>${esc(p.code||"")} · ${money(p.priceClient)} · ${tr("min.","min.")} ${minQtyOf(p)}</small></div></div>
       <button type="button" class="remove-x" title="${t("Supprimer")}" onclick="orderEditRemoveLine(${idx})" ${orderEditDraft.items.length<=1?"disabled style='opacity:.25'":""}>✕</button>
     </div>
     <p class="small muted" style="margin-top:5px">${esc(p.description||"")}</p>
@@ -2297,13 +2339,19 @@ async function saveOrderEdit(){
   if(!cloudEnabled || !sbc) return toast(tr("La modification nécessite la connexion cloud.","Editing requires the cloud connection."), "error");
   const draft = orderEditDraft;
   const payload = [];
+  const qtyByProduct = {};
   for(const line of draft.items){
     const p = productById(line.productId);
     if(!p || p.hidden || !p.available) return toast(tr("Un produit n'est plus disponible. Retirez-le pour enregistrer.","A product is no longer available. Remove it to save."), "error");
     const groups = p.variantGroups||[];
     for(const g of groups){ if(!line.selections[g.name]) return toast(tr("Choisissez toutes les variantes.","Choose all variants."), "error"); }
     if(!line.qty || line.qty<1) return toast(tr("Quantité invalide.","Invalid quantity."), "error");
+    qtyByProduct[p.id] = (qtyByProduct[p.id]||0) + line.qty;
     payload.push({productId:p.id, qty:line.qty, selections:{...line.selections}});
+  }
+  for(const pid of Object.keys(qtyByProduct)){
+    const p = productById(pid);
+    if(p && qtyByProduct[pid] < minQtyOf(p)) return toast(minQtyMessage(p), "error");
   }
   if(!payload.length) return toast(tr("Ajoutez au moins un produit.","Add at least one product."), "error");
   const btn = document.getElementById("order-edit-save");
@@ -2317,6 +2365,7 @@ async function saveOrderEdit(){
       ORDER_CANCELLED: tr("Cette commande est annulée.","This order is cancelled."),
       ORDER_LOCKED_PAYMENT: tr("Cette commande est déjà payée ou partiellement payée : contactez SAFEL GROUPAGE.","This order is already paid or partially paid: contact SAFEL GROUPAGE."),
       ORDER_LOCKED_ALLOCATION: tr("Des taxes ou des colis sont déjà associés à cette commande : modification impossible.","Taxes or packages are already linked to this order: cannot edit."),
+      MIN_QTY_NOT_MET: tr("La quantité minimale d'un produit n'est pas atteinte.","A product's minimum quantity is not reached."),
       CYCLE_CLOSED: tr("Le cycle de cette commande est fermé.","This order's cycle is closed."),
       PRODUCT_UNAVAILABLE: tr("Un produit n'est plus disponible.","A product is no longer available."),
       PRODUCT_NOT_FOUND: tr("Un produit n'existe plus dans le catalogue.","A product no longer exists in the catalog."),
@@ -2574,7 +2623,9 @@ function viewDashboard(){
   const active = orders.filter(o=>!isCancelled(o));
   const eligible = orders.filter(isEligible);
   const ca = sum(eligible,o=>o.total);
-  const cost = sum(eligible,o=>sum(o.items,it=>it.priceChina*it.qty));
+  const costInfo = ordersCostInfo(eligible);
+  const cost = costInfo.cost;
+  const costMissing = costInfo.missing;
   const margin = ca-cost;
   const received = sum(db.payments.filter(p=>{ const o=db.orders.find(x=>x.id===p.orderId); return o && (!cid || o.cycleId===cid); }),p=>p.amount);
   const outstanding = sum(active,o=>orderBalance(o));
@@ -2602,10 +2653,11 @@ function viewDashboard(){
       <div class="kpi${canSeeCosts()?"":" blue"}"><div class="k-label">📈 ${t("Chiffre d'affaires")}</div><div class="k-value">${money(ca)}</div><div class="k-sub">${tr("commandes entièrement payées","fully paid orders")}</div></div>
       <div class="kpi green"><div class="k-label">💵 ${t("Encaissé")}</div><div class="k-value">${money(received)}</div><div class="k-sub">${tr("tous paiements enregistrés","all recorded payments")}</div></div>
       <div class="kpi red"><div class="k-label">⏳ ${t("Reste à encaisser")}</div><div class="k-value">${money(outstanding)}</div><div class="k-sub">${tr("solde des commandes actives","active order balances")}</div></div>
-      ${canSeeCosts()?`<div class="kpi green"><div class="k-label">📊 ${t("Marge")}</div><div class="k-value">${money(margin)}</div><div class="k-sub">${t("Chiffre d'affaires")} − ${t("Coût")}</div></div><div class="kpi"><div class="k-label">🏷️ ${t("Coût")}</div><div class="k-value">${money(cost)}</div><div class="k-sub">${tr("coût d'achat des commandes payées","purchase cost of paid orders")}</div></div>`:""}
+      ${canSeeCosts()?`<div class="kpi green"><div class="k-label">📊 ${t("Marge")}</div><div class="k-value">${costMissing? "—" : money(margin)}</div><div class="k-sub">${costMissing?tr("Prix Chine non renseigné","China price not set"):`${t("Chiffre d'affaires")} − ${t("Coût")}`}</div></div><div class="kpi"><div class="k-label">🏷️ ${t("Coût")}</div><div class="k-value">${costMissing? "—" : money(cost)}</div><div class="k-sub">${costMissing?tr("Marge non calculable","Margin not calculable"):tr("coût d'achat des commandes payées","purchase cost of paid orders")}</div></div>`:""}
       <div class="kpi amber"><div class="k-label">🧮 ${t("Taxes calculées")}</div><div class="k-value">${money(taxTotal)}</div><div class="k-sub">${t("Encaissé")} : ${money(taxPaid)}</div></div>
       <div class="kpi blue"><div class="k-label">📦 ${t("Colis restants")}</div><div class="k-value">${Math.max(0,arrivedTotal-pickedTotal)}</div><div class="k-sub">${pickedTotal}/${arrivedTotal} ${tr("récupérés","collected")}</div></div>
     </div>
+    ${canSeeCosts() && costMissing?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">⚠️ ${tr("Prix Chine non renseigné","China price not set")}</b><p class="small muted">${tr("Certains articles n'ont pas encore de prix Chine. La marge et le coût ne sont pas calculés pour éviter un résultat incorrect. Renseignez le prix Chine dans la fiche produit.","Some items do not have a China price yet. Margin and cost are not calculated to avoid incorrect results. Set the China price in the product sheet.")}</p></div>`:""}
     <div class="grid-2">
       <div class="card"><div class="card-head"><h3>${t("Évolution des ventes par cycle")}</h3><span class="hint">${tr("commandes payées","paid orders")}</span></div><div class="card-body">${barChartHTML(chartCycles)}</div></div>
       <div class="card"><div class="card-head"><h3>${t("Produits les plus commandés")}</h3><span class="hint">${tr("quantités éligibles","eligible quantities")}</span></div><div class="card-body">${barChartHTML(topProducts.map(d=>({...d,color:"linear-gradient(180deg,#e30613,#a8040d)"})))}</div></div>
@@ -2709,8 +2761,9 @@ function deleteCycle(id){
    ========================================================= */
 function viewProducts(){
   if(ui.productCycle!=="all" && !db.cycles.some(c=>c.id===ui.productCycle)) ui.productCycle = "all";
+  const isSecretary = currentUser() && currentUser().role==="secretaire";
   $("#app").innerHTML = shell("admin/products", `
-    ${pageHead(t("Produits"),tr("Gérez le catalogue de chaque cycle : photos, variantes, prix et disponibilité.","Manage each cycle catalog: photos, variants, prices and availability."),`<button class="btn btn-outline" onclick="openCategoryManager()">🏷️ ${tr("Catégories","Categories")}</button><button class="btn btn-red" onclick="openProductForm()">＋ ${t("Nouveau produit")}</button>`)}
+    ${pageHead(t("Produits"),tr("Gérez le catalogue de chaque cycle : photos, variantes, prix et disponibilité.","Manage each cycle catalog: photos, variants, prices and availability."),`${isSecretary?"":`<button class="btn btn-outline" onclick="openCategoryManager()">🏷️ ${tr("Catégories","Categories")}</button>`}<button class="btn btn-red" onclick="openProductForm()">＋ ${t("Nouveau produit")}</button>`)}
     <div class="toolbar">
       <select class="input" style="max-width:280px" onchange="ui.productCycle=this.value;renderProductsTable()"><option value="all" ${ui.productCycle==="all"?"selected":""}>${t("Tous les cycles")}</option>${db.cycles.map(c=>`<option value="${c.id}" ${ui.productCycle===c.id?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
       <input class="input grow" placeholder="🔎 ${tr("Rechercher par nom, code ou catégorie…","Search by name, code or category…")}" value="${esc(ui.productSearch)}" oninput="ui.productSearch=this.value;renderProductsTable()">
@@ -2727,13 +2780,16 @@ function filteredProducts(){
 }
 function productsTableHTML(){
   const list = filteredProducts();
+  const showCosts = canSeeCosts();
+  const isSecretary = currentUser() && currentUser().role==="secretaire";
   if(!list.length) return emptyState("📦",t("Aucun produit"),tr("Ajoutez un produit à un cycle ou modifiez les filtres.","Add a product to a cycle or change filters."));
-  return `<div class="table-wrap"><table class="data products-table"><thead><tr><th>${t("Produit")}</th><th class="t-right">${t("Prix Chine (interne)")} / ${t("Prix client")}</th><th>${tr("Photos","Photos")}</th><th>${tr("Disponibilité","Availability")}</th><th></th></tr></thead><tbody>${list.map(p=>`
+  return `<div class="table-wrap"><table class="data products-table"><thead><tr><th>${t("Produit")}</th><th class="t-right">${showCosts?`${t("Prix Chine (interne)")} / `:""}${t("Prix client")}</th><th class="t-center">${tr("Commande min.","Min. order")}</th><th>${tr("Photos","Photos")}</th><th>${tr("Disponibilité","Availability")}</th><th></th></tr></thead><tbody>${list.map(p=>`
     <tr><td><div class="thumb-text"><span class="mini-thumb">${mediaHTML(p)}</span><div><b>${esc(p.name)} ${p.hidden?badge(tr("Masqué","Hidden"),"amber"):""}</b><small>${esc(p.code)} · ${esc(p.category||"Général")} ${p.featured?"· ⭐":""}</small><small>${(p.variantGroups||[]).length?p.variantGroups.map(g=>esc(g.name)+": "+esc(g.values.join(", "))).join(" · "):tr("Aucune variante","No variant")} · ${esc(cycleName(p.cycleId))}</small></div></div></td>
-      <td class="t-right"><small class="muted">${money(p.priceChina)}</small><br><b>${money(p.priceClient)}</b><br><small style="color:var(--green);font-weight:700">${t("Marge")} ${money(p.priceClient-p.priceChina)}</small></td>
+      <td class="t-right">${showCosts?`<small class="muted">${p.priceChina==null||p.priceChina==="" ? tr("Prix Chine non renseigné","China price not set") : money(p.priceChina)}</small><br>`:""}<b>${money(p.priceClient)}</b>${showCosts && p.priceChina!=null && p.priceChina!==""?`<br><small style="color:var(--green);font-weight:700">${t("Marge")} ${money(p.priceClient-p.priceChina)}</small>`:""}</td>
+      <td class="t-center"><b>${minQtyOf(p)}</b></td>
       <td><span class="badge b-navy">📷 ${productPhotos(p).length}/3</span></td>
       <td><button class="btn btn-sm ${p.available?"btn-outline":"btn-ghost"}" onclick="toggleProduct('${p.id}')">${p.available?"✅ "+tr("Oui","Yes"):"⛔ "+tr("Non","No")}</button></td>
-      <td class="t-right nowrap"><button class="btn btn-sm btn-outline" onclick="openProductForm('${p.id}')">✏️</button><button class="btn btn-sm btn-ghost" onclick="duplicateProduct('${p.id}')">⧉</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteProduct('${p.id}')">🗑</button></td></tr>`).join("")}</tbody></table></div>`;
+      <td class="t-right nowrap"><button class="btn btn-sm btn-outline" onclick="openProductForm('${p.id}')">✏️</button>${isSecretary?"":`<button class="btn btn-sm btn-ghost" onclick="duplicateProduct('${p.id}')">⧉</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteProduct('${p.id}')">🗑</button>`}</td></tr>`).join("")}</tbody></table></div>`;
 }
 function renderProductsTable(){
   const el = $("#products-table"); if(el) el.innerHTML = productsTableHTML();
@@ -2742,6 +2798,7 @@ function renderProductsTable(){
 function openProductForm(id){
   if(!db.cycles.length) return toast(tr("Créez d'abord un cycle d'achat.","Create a purchasing cycle first."), "error");
   const p = id ? db.products.find(x=>x.id===id) : null;
+  const showCosts = canSeeCosts();
   productPhotoDraft = p ? productPhotos(p).slice(0,3) : [];
   productVariantDraft = p ? JSON.parse(JSON.stringify(p.variantGroups||[])) : [];
   const defaultCycle = ui.productCycle!=="all" ? ui.productCycle : (firstOpenCycle()?firstOpenCycle().id:db.cycles[0].id);
@@ -2752,8 +2809,12 @@ function openProductForm(id){
       <div class="field-row"><div class="field"><label>${t("Code produit")}</label><input class="input" name="code" value="${esc(p?p.code:"PRD-"+String(db.products.length+1).padStart(3,"0"))}" required></div><div class="field"><label>${t("Catégorie")}</label><input class="input" name="category" list="cat-list" value="${esc(p?p.category:"")}" placeholder="${tr("Mode, Électronique…","Fashion, Electronics…")}"><datalist id="cat-list">${cats.map(c=>`<option value="${esc(c)}">`).join("")}</datalist></div></div>
       <div class="field"><label>${t("Nom du produit")}</label><input class="input" name="name" value="${esc(p?p.name:"")}" required></div>
       <div class="field"><label>${t("Description")}</label><textarea class="input" name="description" placeholder="${tr("Détails utiles à l'achat…","Useful purchase details…")}">${esc(p?p.description:"")}</textarea></div>
-      <div class="field"><label>${t("Prix Chine (interne)")}</label><input class="input" id="pf-china" name="priceChina" type="number" min="0" step="1" value="${p?p.priceChina:0}" oninput="updateProductMargin()" required><span class="help">${tr("Ce prix et la marge ne sont jamais visibles côté client.","This price and margin are never visible to clients.")}</span></div>
-      <div class="field-row"><div class="field"><label>${t("Prix client")}</label><input class="input" id="pf-client" name="priceClient" type="number" min="1" step="1" value="${p?p.priceClient:0}" oninput="updateProductMargin()" required></div><div class="field"><label>${tr("Marge unitaire","Unit margin")}</label><div class="input" style="background:#f7faf9;color:var(--green);font-weight:900" id="pf-margin">${money((p?p.priceClient:0)-(p?p.priceChina:0))}</div></div></div>
+      ${showCosts?`<div class="field"><label>${t("Prix Chine (interne)")}</label><input class="input" id="pf-china" name="priceChina" type="number" min="0" step="1" value="${p&&p.priceChina!=null?p.priceChina:""}" placeholder="${tr("Non renseigné — peut être ajouté plus tard","Not set — can be added later")}" oninput="updateProductMargin()"><span class="help">${tr("Ce prix et la marge ne sont jamais visibles côté client. Laissez vide si le prix Chine n'est pas encore connu.","This price and margin are never visible to clients. Leave blank if the China price is not known yet.")}</span></div>`:""}
+      <div class="${showCosts?"field-row":""}">
+        <div class="field"><label>${t("Prix client")}</label><input class="input" id="pf-client" name="priceClient" type="number" min="1" step="1" value="${p?p.priceClient:0}" oninput="updateProductMargin()" required></div>
+        ${showCosts?`<div class="field"><label>${tr("Marge unitaire","Unit margin")}</label><div class="input" style="background:#f7faf9;color:var(--green);font-weight:900" id="pf-margin">${p&&p.priceChina!=null?money(p.priceClient-p.priceChina):"—"}</div></div>`:""}
+      </div>
+      <div class="field"><label>${tr("Quantité minimale à commander","Minimum order quantity")}</label><input class="input" name="minQty" type="number" min="1" max="99" step="1" value="${p?minQtyOf(p):1}" required><span class="help">${tr("Seuil minimum, pas un multiple. Ex. minimum 3 : 3, 4, 5, 6… sont acceptés. Le total de toutes les variantes du produit est pris en compte.","Minimum threshold, not a multiple. E.g. minimum 3: 3, 4, 5, 6… are accepted. The total across all variants of the product is counted.")}</span></div>
       <div class="field"><label>${t("Photos")} <span class="muted" style="text-transform:none;font-weight:600">(${tr("3 maximum","max 3")})</span></label>
         <input type="file" id="photo-file" accept="image/*" multiple style="display:none" onchange="productPhotoPick(this)">
         <div class="photo-grid" id="product-photo-slots">${productPhotoSlotsHTML()}</div>
@@ -2865,33 +2926,55 @@ function removeVariantGroup(i){
   renderVariantGroups();
 }
 function updateProductMargin(){
-  const china = num($("#pf-china")?$("#pf-china").value:0);
-  const client = num($("#pf-client")?$("#pf-client").value:0);
-  const el = $("#pf-margin"); if(el) el.textContent = money(client-china);
+  const chinaEl = $("#pf-china"), clientEl = $("#pf-client"), el = $("#pf-margin");
+  if(!el) return;
+  if(!chinaEl || chinaEl.value.trim()===""){ el.textContent = "—"; return; }
+  const china = num(chinaEl.value), client = num(clientEl ? clientEl.value : 0);
+  el.textContent = money(client-china);
 }
 function saveProduct(e, id){
   e.preventDefault();
   const f = e.target;
+  const showCosts = canSeeCosts();
   const name = f.name.value.trim(), code = f.code.value.trim();
-  const priceChina = num(f.priceChina.value), priceClient = num(f.priceClient.value);
+  const priceClient = num(f.priceClient.value);
+  const minQty = parseInt(f.minQty.value,10);
   if(!name || !code) return toast(tr("Nom et code produit requis.","Product name and code required."), "error");
   if(priceClient<=0) return toast(tr("Le prix client doit être supérieur à 0.","Client price must be greater than 0."), "error");
-  if(priceChina<0) return toast(tr("Prix Chine invalide.","Invalid China price."), "error");
+  if(!Number.isInteger(minQty) || minQty < 1) return toast(tr("La quantité minimale doit être un nombre entier positif.","Minimum quantity must be a positive integer."), "error");
+  if(minQty > 99) return toast(tr("La quantité minimale ne peut pas dépasser 99 unités.","Minimum quantity cannot exceed 99 units."), "error");
+  let priceChina = null;
+  if(showCosts){
+    const rawChina = String(f.priceChina.value || "").trim();
+    if(rawChina !== ""){
+      priceChina = num(rawChina);
+      if(priceChina < 0) return toast(tr("Prix Chine invalide.","Invalid China price."), "error");
+    }
+  }
   const groups = productVariantDraft.map(g=>({name:(g.name||"").trim(),values:(g.values||[]).filter(Boolean)})).filter(g=>g.name&&g.values.length);
   if(groups.some(g=>!g.name)) return toast(tr("Chaque groupe de variantes doit avoir un nom.","Each variant group needs a name."), "error");
   const data = {
     cycleId:f.cycleId.value, code, name, description:f.description.value.trim(), category:f.category.value.trim(),
-    priceChina, priceClient, variantGroups:groups, photos:productPhotoDraft.slice(0,3), photo:"",
+    priceClient, minQty, variantGroups:groups, photos:productPhotoDraft.slice(0,3), photo:"",
     emoji:f.emoji.value.trim()||"📦", available:f.available.value==="yes",
     featured:f.featured.checked, hidden:!f.visible.checked
   };
+  if(showCosts) data.priceChina = priceChina;
   if(id){
     const p = db.products.find(x=>x.id===id);
-    const old = JSON.stringify({name:p.name,code:p.code,priceChina:p.priceChina,priceClient:p.priceClient,photos:p.photos.length});
+    const old = JSON.stringify(showCosts?{name:p.name,code:p.code,priceChina:p.priceChina,priceClient:p.priceClient,minQty:minQtyOf(p)}:{name:p.name,code:p.code,priceClient:p.priceClient,minQty:minQtyOf(p)});
     Object.assign(p,data);
-    logAction(tr("Produit modifié","Product edited")+" : "+name, old, JSON.stringify({name,code,priceChina,priceClient,photos:productPhotoDraft.length}));
+    if(showCosts && priceChina!=null){
+      db.orders.forEach(o=>{
+        if(o.cycleId!==p.cycleId) return;
+        (o.items||[]).forEach(it=>{
+          if(it.productId===p.id && (it.priceChina==null || it.priceChina==="")) it.priceChina = priceChina;
+        });
+      });
+    }
+    logAction(tr("Produit modifié","Product edited")+" : "+name, old, JSON.stringify(showCosts?{name,code,priceChina,priceClient,minQty,photos:productPhotoDraft.length}:{name,code,priceClient,minQty,photos:productPhotoDraft.length}));
   }else{
-    db.products.push({id:uid("prd"),...data,custom:["","",""]});
+    db.products.push({id:uid("prd"),...data,custom:["","",""],...(showCosts?{}:{priceChina:null})});
     logAction(tr("Produit créé","Product created")+" : "+name);
   }
   if(!saveDB()) return false;
@@ -2905,6 +2988,7 @@ function toggleProduct(id){
   saveDB(); renderProductsTable(); toast(p.available?tr("Produit disponible.","Product available."):tr("Produit indisponible.","Product unavailable."), "info");
 }
 function duplicateProduct(id){
+  if(currentUser() && currentUser().role==="secretaire") return toast(tr("La secrétaire peut créer et modifier les produits, mais pas les dupliquer.","The secretary can create and edit products, but not duplicate them."), "error");
   const p = db.products.find(x=>x.id===id); if(!p) return;
   const copy = JSON.parse(JSON.stringify(p));
   copy.id = uid("prd"); copy.code = p.code+"-C"; copy.name = p.name+" ("+tr("copie","copy")+")"; copy.featured = false;
@@ -2913,6 +2997,7 @@ function duplicateProduct(id){
   saveDB(); renderProductsTable(); toast(tr("Produit dupliqué.","Product duplicated."), "info");
 }
 function deleteProduct(id){
+  if(currentUser() && currentUser().role==="secretaire") return toast(tr("La secrétaire ne peut pas supprimer un produit.","The secretary cannot delete a product."), "error");
   const p = db.products.find(x=>x.id===id); if(!p) return;
   if(!confirm(tr("Supprimer le produit ? Les commandes passées conservent leur instantané.","Delete the product? Past orders keep their snapshot."))) return;
   db.products = db.products.filter(x=>x.id!==id);
@@ -2921,6 +3006,7 @@ function deleteProduct(id){
   saveDB(); renderProductsTable(); toast(tr("Produit supprimé.","Product deleted."), "info");
 }
 function openCategoryManager(){
+  if(currentUser() && currentUser().role==="secretaire") return toast(tr("La gestion des catégories est réservée à l'administrateur.","Category management is reserved for the administrator."), "error");
   const cats = Array.from(new Set(db.products.map(p=>p.category).filter(Boolean))).sort();
   const rows = cats.map((c,i)=>`<div class="cat-row" style="display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #eef2f9"><input class="input" id="cat-name-${i}" value="${esc(c)}" style="flex:1"><button class="btn btn-sm btn-outline" data-old="${esc(c)}" onclick="renameCategory(this)">${t("Enregistrer")}</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" data-old="${esc(c)}" onclick="deleteCategory(this)">🗑</button></div>`).join("");
   openModal(tr("Gestion des catégories","Category management"), `
@@ -3051,7 +3137,7 @@ function renderOrdersTable(){
 function adminOrderProductOptionsHTML(cycleId){
   const products = db.products.filter(p=>p.cycleId===cycleId && !p.hidden).sort((a,b)=>a.name.localeCompare(b.name));
   if(!products.length) return `<option value="">${tr("Aucun produit dans ce cycle","No product in this cycle")}</option>`;
-  return products.map(p=>`<option value="${p.id}">${esc(p.name)} — ${money(p.priceClient)}</option>`).join("");
+  return products.map(p=>`<option value="${p.id}">${esc(p.name)} — ${money(p.priceClient)} · ${tr("min.","min.")} ${minQtyOf(p)}</option>`).join("");
 }
 function adminOrderVariantHTML(productId){
   const p = productById(productId);
@@ -3091,7 +3177,7 @@ function adminOrderAddLine(){
 function adminOrderLinesHTML(){
   const lines = adminOrderDraft.items;
   if(!lines.length) return `<p class="small muted" style="padding:10px 0">${tr("Aucune ligne ajoutée.","No line added yet.")}</p>`;
-  return `<div class="table-wrap"><table class="data"><thead><tr><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix client")}</th><th class="t-right">${t("Sous-total")}</th><th></th></tr></thead><tbody>${lines.map((it,i)=>`<tr><td><b>${esc(it.name)}</b><br><small class="muted">${esc(it.variant||"—")}</small></td><td class="t-center"><input class="input" type="number" min="1" max="99" value="${it.qty}" style="width:74px" onchange="adminOrderLineQty(${i},this.value)"></td><td class="t-right">${money(it.priceClient)}</td><td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td><td class="t-right"><button type="button" class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="adminOrderRemoveLine(${i})">✕</button></td></tr>`).join("")}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="data"><thead><tr><th>${t("Produit")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix client")}</th><th class="t-right">${t("Sous-total")}</th><th></th></tr></thead><tbody>${lines.map((it,i)=>{ const p=productById(it.productId); return `<tr><td><b>${esc(it.name)}</b><br><small class="muted">${esc(it.variant||"—")}${p?` · ${tr("min.","min.")} ${minQtyOf(p)}`:""}</small></td><td class="t-center"><input class="input" type="number" min="1" max="99" value="${it.qty}" style="width:74px" onchange="adminOrderLineQty(${i},this.value)"></td><td class="t-right">${money(it.priceClient)}</td><td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td><td class="t-right"><button type="button" class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="adminOrderRemoveLine(${i})">✕</button></td></tr>`; }).join("")}</tbody></table></div>`;
 }
 function renderAdminOrderLines(){
   const el = $("#ao-lines"); if(el) el.innerHTML = adminOrderLinesHTML();
@@ -3134,6 +3220,12 @@ async function saveAdminOrder(e){
   e.preventDefault();
   const f=e.target;
   if(!adminOrderDraft.items.length) return toast(tr("Ajoutez au moins un produit.","Add at least one product."), "error");
+  const qtyByProduct = {};
+  adminOrderDraft.items.forEach(it=>{ qtyByProduct[it.productId] = (qtyByProduct[it.productId]||0) + (Number(it.qty)||0); });
+  for(const pid of Object.keys(qtyByProduct)){
+    const p = productById(pid);
+    if(p && qtyByProduct[pid] < minQtyOf(p)) return toast(minQtyMessage(p), "error");
+  }
   const clientId = f.clientId.value || null;
   const cName = f.clientName.value.trim(), cPhone = f.clientPhone.value.trim();
   if(!clientId && (!cName || !cPhone)) return toast(tr("Nom et téléphone du nouveau client requis.","New client name and phone required."), "error");
@@ -3141,7 +3233,7 @@ async function saveAdminOrder(e){
     const {data,error}=await sbc.rpc("admin_create_order",{p_client_id:clientId,p_client_name:cName||null,p_client_phone:cPhone||null,p_items:adminOrderDraft.items.map(it=>({productId:it.productId,qty:it.qty,selections:it.selections}))});
     if(error){
       const msg=String(error.message||"");
-      toast(msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):tr("Création impossible : ","Creation failed: ")+msg, "error");
+      toast(msg.includes("MIN_QTY_NOT_MET")?tr("La quantité minimale d'un produit n'est pas atteinte.","A product's minimum quantity is not reached."):msg.includes("CYCLE_CLOSED")?tr("Le cycle est fermé.","The cycle is closed."):msg.includes("PRODUCT_UNAVAILABLE")?tr("Un produit n'est plus disponible.","A product is no longer available."):tr("Création impossible : ","Creation failed: ")+msg, "error");
       return false;
     }
     closeModal();
@@ -3167,8 +3259,10 @@ function openAdminOrder(id){
   const o = db.orders.find(x=>x.id===id); if(!o) return;
   const u = db.users.find(x=>x.id===o.clientId);
   const ps = payStatusKey(o), paid = Math.max(0,netPaid(o.id));
-  const cost = sum(o.items,it=>it.priceChina*it.qty);
-  const items = o.items.map(it=>{ const pp=productById(it.productId); const ph=it.photo||(pp?productPhotos(pp)[0]||"":""); return `<tr><td><div class="thumb-text"><span class="mini-thumb">${ph?`<img src="${esc(ph)}" alt="">`:esc(it.emoji||"📦")}</span><div><b>${esc(it.name)}</b><small>${esc(orderItemVariant(it))}</small></div></div></td><td class="t-center">${it.qty}</td><td class="t-right">${money(it.priceClient)}</td>${canSeeCosts()?`<td class="t-right small muted">${money(it.priceChina)}</td>`:""}<td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td></tr>`; }).join("");
+  const costInfo = orderCostInfo(o);
+  const cost = costInfo.cost;
+  const costMissing = costInfo.missing;
+  const items = o.items.map(it=>{ const pp=productById(it.productId); const ph=it.photo||(pp?productPhotos(pp)[0]||"":""); return `<tr><td><div class="thumb-text"><span class="mini-thumb">${ph?`<img src="${esc(ph)}" alt="">`:esc(it.emoji||"📦")}</span><div><b>${esc(it.name)}</b><small>${esc(orderItemVariant(it))}</small></div></div></td><td class="t-center">${it.qty}</td><td class="t-right">${money(it.priceClient)}</td>${canSeeCosts()?`<td class="t-right small muted">${hasKnownChinaPrice(it.priceChina)?money(it.priceChina):tr("Non renseigné","Not set")}</td>`:""}<td class="t-right"><b>${money(it.priceClient*it.qty)}</b></td></tr>`; }).join("");
   const pays = db.payments.filter(p=>p.orderId===o.id).sort((a,b)=>new Date(a.date)-new Date(b.date));
   const taxRows = orderTaxAllocations(o.id);
   const hist = (o.history||[]).slice(-5).reverse();
@@ -3179,16 +3273,17 @@ function openAdminOrder(id){
     <div class="mt-2">
       <div class="order-box"><h4>💳 ${t("Paiements")}</h4><div class="pay-line"><span>${t("Total")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${t("Encaissé")}</span><b style="color:var(--green)">${money(paid)}</b></div><div class="pay-line"><span>${t("Solde restant")}</span><b style="color:var(--red)">${money(orderBalance(o))}</b></div>
         ${pays.length?`<div class="mt-1">${pays.map(p=>`<div class="pay-line"><span>${esc(p.method)} · ${fmtDate(p.date)}${p.reference?` · ${esc(p.reference)}`:""}${p.type==="refund"?" · "+t("Remboursement"):""}</span><b style="color:${p.amount<0?"#b91c1c":"inherit"}">${money(p.amount)}</b></div>`).join("")}</div>`:`<p class="small muted mt-1">${tr("Aucun versement enregistré.","No payment recorded.")}</p>`}
-        ${!isCancelled(o)?`<form class="mt-2" onsubmit="return addPayment(event,'${o.id}')"><div class="field-row-3"><div class="field"><label>${t("Montant")}</label><input class="input" name="amount" type="number" min="1" step="1" placeholder="0" required></div><div class="field"><label>${t("Mode")}</label><select class="input" name="method">${optionsHTML(PAY_METHODS,"TMoney")}</select></div><div class="field"><label>${t("Date")}</label><input class="input" name="date" type="date" value="${todayISO()}" required></div></div><div class="field-row"><div class="field"><label>${t("Référence")}</label><input class="input" name="reference" placeholder="${tr("N° transaction","Transaction no.")}"></div><div class="field"><label>${tr("Type","Type")}</label><select class="input" name="type"><option value="payment">${tr("Paiement","Payment")}</option><option value="refund">${t("Remboursement")}</option></select></div></div><div class="field"><label>${t("Note")}</label><input class="input" name="note" placeholder="${t("Commentaire")}"></div><button class="btn btn-sm btn-red" type="submit">＋ ${t("Enregistrer le paiement")}</button></form>`:""}
+        ${!isCancelled(o)&&can("admin/payments")?`<form class="mt-2" onsubmit="return addPayment(event,'${o.id}')"><div class="field-row-3"><div class="field"><label>${t("Montant")}</label><input class="input" name="amount" type="number" min="1" step="1" placeholder="0" required></div><div class="field"><label>${t("Mode")}</label><select class="input" name="method">${optionsHTML(PAY_METHODS,"TMoney")}</select></div><div class="field"><label>${t("Date")}</label><input class="input" name="date" type="date" value="${todayISO()}" required></div></div><div class="field-row"><div class="field"><label>${t("Référence")}</label><input class="input" name="reference" placeholder="${tr("N° transaction","Transaction no.")}"></div><div class="field"><label>${tr("Type","Type")}</label><select class="input" name="type"><option value="payment">${tr("Paiement","Payment")}</option><option value="refund">${t("Remboursement")}</option></select></div></div><div class="field"><label>${t("Note")}</label><input class="input" name="note" placeholder="${t("Commentaire")}"></div><button class="btn btn-sm btn-red" type="submit">＋ ${t("Enregistrer le paiement")}</button></form>`:""}
       </div>
       ${taxBlock}
       ${hist.length?`<div class="order-box"><h4>🕘 ${tr("Historique des modifications","Modification history")}</h4>${hist.map(h=>`<div class="log-item"><span>${esc(fmtDateTime(h.date))} · ${esc(h.byName||h.role||"—")}</span><span>${money(h.oldTotal)} → <b>${money(h.newTotal)}</b></span></div>`).join("")}</div>`:""}
-      ${canSeeCosts()?`<div class="order-box"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><div class="pay-line"><span>${t("Chiffre d'affaires")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${tr("Coût d'achat Chine","China purchase cost")}</span><b>${money(cost)}</b></div><div class="pay-line"><span>${t("Marge")}</span><b style="color:var(--green)">${money(o.total-cost)}</b></div></div>`:""}
+      ${canSeeCosts()?costMissing?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><p class="small" style="color:#a35c00">⚠️ ${tr("Prix Chine non renseigné pour un ou plusieurs articles. La marge n'est pas calculée.","China price not set for one or more items. Margin is not calculated.")}</p></div>`:`<div class="order-box"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><div class="pay-line"><span>${t("Chiffre d'affaires")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${tr("Coût d'achat Chine","China purchase cost")}</span><b>${money(cost)}</b></div><div class="pay-line"><span>${t("Marge")}</span><b style="color:var(--green)">${money(o.total-cost)}</b></div></div>`:""}
     </div>
     <p class="print-hint">${tr("Le PDF client ne contient ni les prix Chine ni les marges. Toute action sensible est journalisée.","The client PDF contains no China prices or margins. Every sensitive action is logged.")}</p>`,
-    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${canEditInternalOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',true)">✏️ ${tr("Modifier les articles","Edit items")}</button>`:""}${!isCancelled(o)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${canEditInternalOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',true)">✏️ ${tr("Modifier les articles","Edit items")}</button>`:""}${!isCancelled(o)&&["superadmin","admin"].includes(currentUser().role)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
 }
 function addPayment(e, orderId, reopen=true){
+  if(currentUser() && currentUser().role==="secretaire") return toast(tr("La secrétaire ne peut pas enregistrer de paiement.","The secretary cannot record payments."), "error");
   e.preventDefault();
   const o = db.orders.find(x=>x.id===orderId); if(!o) return false;
   if(isCancelled(o)) return toast(tr("Commande annulée.","Order cancelled."), "error");
@@ -3218,6 +3313,7 @@ function addPayment(e, orderId, reopen=true){
   return false;
 }
 function adminCancelOrder(id){
+  if(currentUser() && currentUser().role==="secretaire") return toast(tr("La secrétaire ne peut pas annuler une commande.","The secretary cannot cancel an order."), "error");
   const o = db.orders.find(x=>x.id===id); if(!o) return;
   if(isCancelled(o)) return toast(tr("Commande déjà annulée.","Order already cancelled."), "info");
   if(!confirm(tr("Annuler la commande ? Elle sera exclue des statistiques et des taxes.","Cancel the order? It will be excluded from statistics and taxes."))) return;
@@ -3654,19 +3750,24 @@ function recapRows(cycleId){
       const prod = productById(it.productId);
       let row = map.get(it.productId);
       if(!row){
-        row = {productId:it.productId, name:it.name, description:prod?prod.description:"", photo:(prod&&productPhotos(prod)[0])||it.photo||"", emoji:it.emoji||(prod?prod.emoji:"📦"), qty:0, revenue:0, cost:0};
+        row = {productId:it.productId, name:it.name, description:prod?prod.description:"", photo:(prod&&productPhotos(prod)[0])||it.photo||"", emoji:it.emoji||(prod?prod.emoji:"📦"), qty:0, revenue:0, cost:0, costQty:0, missing:false};
         map.set(it.productId,row);
       }
       row.qty += it.qty;
       row.revenue += Number(it.priceClient||0)*it.qty;
-      row.cost += Number(it.priceChina||0)*it.qty;
+      if(hasKnownChinaPrice(it.priceChina)){
+        row.cost += Number(it.priceChina)*it.qty;
+        row.costQty += it.qty;
+      }else{
+        row.missing = true;
+      }
     });
   });
   return Array.from(map.values()).map(r=>({
     ...r,
     priceClient:r.qty?r.revenue/r.qty:0,
-    priceChina:r.qty?r.cost/r.qty:0,
-    margin:r.revenue-r.cost
+    priceChina:r.costQty?r.cost/r.costQty:null,
+    margin:r.missing?null:r.revenue-r.cost
   })).sort((a,b)=>a.name.localeCompare(b.name));
 }
 function ensureCustomCols(cycleId){
@@ -3698,12 +3799,14 @@ function viewRecap(){
   const cycle = db.cycles.find(c=>c.id===ui.recapCycle);
   const rows = recapRows(ui.recapCycle);
   const cols = ensureCustomCols(ui.recapCycle);
-  const totals = {qty:sum(rows,r=>r.qty), revenue:sum(rows,r=>r.revenue), cost:sum(rows,r=>r.cost), margin:sum(rows,r=>r.margin)};
+  const costKnown = !rows.some(r=>r.missing);
+  const totals = {qty:sum(rows,r=>r.qty), revenue:sum(rows,r=>r.revenue), cost:costKnown?sum(rows,r=>r.cost):null, margin:costKnown?sum(rows,r=>r.margin):null};
   const partialPayments = sum(db.payments.filter(p=>{const o=db.orders.find(x=>x.id===p.orderId);return o && o.cycleId===ui.recapCycle && !isEligible(o) && !isCancelled(o);}),p=>p.amount);
-  const body = rows.length ? `<div class="table-wrap"><table class="data recap-table"><thead><tr><th>#</th><th>${t("Photo")}</th><th>${t("Produit")}</th><th>${t("Description")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix Chine (interne)")}</th><th class="t-right">${t("Prix client")}</th><th class="t-right">${t("Chiffre d'affaires")}</th><th class="t-right">${t("Coût")}</th><th class="t-right">${t("Marge")}</th>${cols.map((c,j)=>`<th><input class="inline-input" value="${esc(c.name)}" onchange="renameCycleCol('${cycle.id}',${j},this.value)" title="${tr("Renommer la colonne","Rename column")}"></th>`).join("")}</tr></thead><tbody>${rows.map((r,i)=>`<tr><td class="muted small">${i+1}</td><td><span class="mini-thumb">${r.photo?`<img src="${esc(r.photo)}" alt="">`:esc(r.emoji)}</span></td><td><b>${esc(r.name)}</b></td><td class="small muted" style="max-width:220px">${esc(r.description||"—")}</td><td class="t-center"><b>${r.qty}</b></td><td class="t-right small">${money(r.priceChina)}</td><td class="t-right">${money(r.priceClient)}</td><td class="t-right">${money(r.revenue)}</td><td class="t-right small">${money(r.cost)}</td><td class="t-right"><b style="color:var(--green)">${money(r.margin)}</b></td>${cols.map((c,j)=>`<td><input class="inline-input" value="${esc(c.values[r.productId]||"")}" onchange="setCycleCustom('${cycle.id}','${r.productId}',${j},this.value)"></td>`).join("")}</tr>`).join("")}</tbody><tfoot><tr style="background:#f8faff;font-weight:800"><td colspan="4">${t("Total général")}</td><td class="t-center">${totals.qty}</td><td></td><td></td><td class="t-right">${money(totals.revenue)}</td><td class="t-right">${money(totals.cost)}</td><td class="t-right" style="color:var(--green)">${money(totals.margin)}</td><td colspan="${cols.length}"></td></tr></tfoot></table></div>` : emptyState("💰",tr("Aucune vente éligible","No eligible sale"),tr("Seules les commandes entièrement payées, non annulées et non remboursées alimentent ce récapitulatif.","Only fully paid, non-cancelled and non-refunded orders feed this summary."));
+  const body = rows.length ? `<div class="table-wrap"><table class="data recap-table"><thead><tr><th>#</th><th>${t("Photo")}</th><th>${t("Produit")}</th><th>${t("Description")}</th><th class="t-center">${t("Quantité")}</th><th class="t-right">${t("Prix Chine (interne)")}</th><th class="t-right">${t("Prix client")}</th><th class="t-right">${t("Chiffre d'affaires")}</th><th class="t-right">${t("Coût")}</th><th class="t-right">${t("Marge")}</th>${cols.map((c,j)=>`<th><input class="inline-input" value="${esc(c.name)}" onchange="renameCycleCol('${cycle.id}',${j},this.value)" title="${tr("Renommer la colonne","Rename column")}"></th>`).join("")}</tr></thead><tbody>${rows.map((r,i)=>`<tr><td class="muted small">${i+1}</td><td><span class="mini-thumb">${r.photo?`<img src="${esc(r.photo)}" alt="">`:esc(r.emoji)}</span></td><td><b>${esc(r.name)}</b></td><td class="small muted" style="max-width:220px">${esc(r.description||"—")}</td><td class="t-center"><b>${r.qty}</b></td><td class="t-right small">${r.missing? "—" : money(r.priceChina)}</td><td class="t-right">${money(r.priceClient)}</td><td class="t-right">${money(r.revenue)}</td><td class="t-right small">${r.missing? "—" : money(r.cost)}</td><td class="t-right"><b style="color:${r.missing?"var(--muted)":"var(--green)"}">${r.missing? "—" : money(r.margin)}</b></td>${cols.map((c,j)=>`<td><input class="inline-input" value="${esc(c.values[r.productId]||"")}" onchange="setCycleCustom('${cycle.id}','${r.productId}',${j},this.value)"></td>`).join("")}</tr>`).join("")}</tbody><tfoot><tr style="background:#f8faff;font-weight:800"><td colspan="4">${t("Total général")}</td><td class="t-center">${totals.qty}</td><td></td><td></td><td class="t-right">${money(totals.revenue)}</td><td class="t-right">${costKnown?money(totals.cost):"—"}</td><td class="t-right" style="color:var(--green)">${costKnown?money(totals.margin):"—"}</td><td colspan="${cols.length}"></td></tr></tfoot></table></div>` : emptyState("💰",tr("Aucune vente éligible","No eligible sale"),tr("Seules les commandes entièrement payées, non annulées et non remboursées alimentent ce récapitulatif.","Only fully paid, non-cancelled and non-refunded orders feed this summary."));
   $("#app").innerHTML = shell("admin/recap", `
     ${pageHead(t("Récapitulatif financier"),tr("Analyse par cycle, marges et colonnes personnalisables.","Cycle analysis, margins and custom columns."),`<button class="btn btn-outline" onclick="exportRecapCSV()">⬇️ CSV</button><button class="btn btn-outline" onclick="printRecap()">📄 PDF</button>`)}
-    <div class="toolbar"><select class="input" style="max-width:310px" onchange="ui.recapCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.recapCycle?"selected":""}>${esc(c.name)} ${c.status==="open"?"("+t("Ouvert")+")":""}</option>`).join("")}</select><span class="badge b-navy">${t("Chiffre d'affaires")} : ${money(totals.revenue)}</span><span class="badge b-green">${t("Marge")} : ${money(totals.margin)}</span><span class="badge b-gray">${t("Coût")} : ${money(totals.cost)}</span>${partialPayments?`<span class="badge b-amber">${tr("Trésorerie partielle","Partial treasury")} : ${money(partialPayments)}</span>`:""}</div>
+    <div class="toolbar"><select class="input" style="max-width:310px" onchange="ui.recapCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.recapCycle?"selected":""}>${esc(c.name)} ${c.status==="open"?"("+t("Ouvert")+")":""}</option>`).join("")}</select><span class="badge b-navy">${t("Chiffre d'affaires")} : ${money(totals.revenue)}</span><span class="badge b-green">${t("Marge")} : ${costKnown?money(totals.margin):"—"}</span><span class="badge b-gray">${t("Coût")} : ${costKnown?money(totals.cost):"—"}</span>${partialPayments?`<span class="badge b-amber">${tr("Trésorerie partielle","Partial treasury")} : ${money(partialPayments)}</span>`:""}</div>
+    ${costKnown?"":`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><b class="small">⚠️ ${tr("Prix Chine non renseigné","China price not set")}</b><p class="small muted">${tr("La marge et le coût ne sont pas calculés pour les produits sans prix Chine.","Margin and cost are not calculated for products without a China price.")}</p></div>`}
     <div class="card">${body}</div>
     <div class="order-box mt-2"><b class="small">💡 ${t("Colonnes personnalisables")} :</b> <span class="small muted">${tr("renommez les trois dernières colonnes et saisissez leurs valeurs. Elles sont rattachées au cycle et incluses dans les exports. Les commandes annulées ou partiellement payées sont exclues des ventes, coûts et marges.","Rename the last three columns and enter their values. They belong to the cycle and are included in exports. Cancelled or partially paid orders are excluded from sales, costs and margins.")}</span></div>`);
 }
@@ -3712,7 +3815,7 @@ function recapExportData(){
   const rows = recapRows(ui.recapCycle);
   const cols = ensureCustomCols(ui.recapCycle);
   const head = [tr("N°","No."),t("Produit"),t("Description"),t("Quantité"),tr("Prix Chine","China price"),t("Prix client"),t("Chiffre d'affaires"),t("Coût"),t("Marge"),...cols.map(c=>c.name)];
-  const data = rows.map((r,i)=>[i+1,r.name,r.description||"",r.qty,Math.round(r.priceChina),Math.round(r.priceClient),r.revenue,r.cost,r.margin,...cols.map(c=>c.values[r.productId]||"")]);
+  const data = rows.map((r,i)=>[i+1,r.name,r.description||"",r.qty,r.missing?"":Math.round(r.priceChina),Math.round(r.priceClient),r.revenue,r.missing?"":r.cost,r.missing?"":r.margin,...cols.map(c=>c.values[r.productId]||"")]);
   return {head,data,rows,cols};
 }
 function exportRecapCSV(){
@@ -3725,10 +3828,10 @@ function exportRecapCSV(){
 function printRecap(){
   const {rows,cols} = recapExportData();
   const cycle = db.cycles.find(c=>c.id===ui.recapCycle);
-  const totalQty=sum(rows,r=>r.qty), revenue=sum(rows,r=>r.revenue), cost=sum(rows,r=>r.cost), margin=revenue-cost;
-  const table = rows.length ? `<table class="doc-table"><thead><tr><th>${t("Produit")}</th><th>${t("Description")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix Chine (interne)")}</th><th class="r">${t("Prix client")}</th><th class="r">${t("Chiffre d'affaires")}</th><th class="r">${t("Coût")}</th><th class="r">${t("Marge")}</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.description||"—")}</td><td class="r">${r.qty}</td><td class="r">${money(r.priceChina)}</td><td class="r">${money(r.priceClient)}</td><td class="r">${money(r.revenue)}</td><td class="r">${money(r.cost)}</td><td class="r">${money(r.margin)}</td>${cols.map(c=>`<td>${esc(c.values[r.productId]||"")}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p>${tr("Aucune vente éligible sur ce cycle.","No eligible sale in this cycle.")}</p>`;
+  const totalQty=sum(rows,r=>r.qty), revenue=sum(rows,r=>r.revenue), costKnown=!rows.some(r=>r.missing), cost=sum(rows,r=>r.cost), margin=revenue-cost;
+  const table = rows.length ? `<table class="doc-table"><thead><tr><th>${t("Produit")}</th><th>${t("Description")}</th><th class="r">${t("Quantité")}</th><th class="r">${t("Prix Chine (interne)")}</th><th class="r">${t("Prix client")}</th><th class="r">${t("Chiffre d'affaires")}</th><th class="r">${t("Coût")}</th><th class="r">${t("Marge")}</th>${cols.map(c=>`<th>${esc(c.name)}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${esc(r.description||"—")}</td><td class="r">${r.qty}</td><td class="r">${r.missing?"—":money(r.priceChina)}</td><td class="r">${money(r.priceClient)}</td><td class="r">${money(r.revenue)}</td><td class="r">${r.missing?"—":money(r.cost)}</td><td class="r">${r.missing?"—":money(r.margin)}</td>${cols.map(c=>`<td>${esc(c.values[r.productId]||"")}</td>`).join("")}</tr>`).join("")}</tbody></table>` : `<p>${tr("Aucune vente éligible sur ce cycle.","No eligible sale in this cycle.")}</p>`;
   printDoc(t("Récapitulatif financier"), `
-    <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle?cycle.name:"—")}</div><div><b>${tr("Période","Period")} :</b> ${esc(cycle?fmtDate(cycle.start)+" → "+fmtDate(cycle.end):"—")}</div><div><b>${t("Quantité totale")} :</b> ${totalQty}</div><div><b>${t("Chiffre d'affaires")} :</b> ${money(revenue)}</div><div><b>${t("Coût")} :</b> ${money(cost)}</div><div><b>${t("Marge")} :</b> ${money(margin)}</div></div>${table}
+    <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle?cycle.name:"—")}</div><div><b>${tr("Période","Period")} :</b> ${esc(cycle?fmtDate(cycle.start)+" → "+fmtDate(cycle.end):"—")}</div><div><b>${t("Quantité totale")} :</b> ${totalQty}</div><div><b>${t("Chiffre d'affaires")} :</b> ${money(revenue)}</div><div><b>${t("Coût")} :</b> ${costKnown?money(cost):"—"}</div><div><b>${t("Marge")} :</b> ${costKnown?money(margin):"—"}</div></div>${!costKnown?`<p class="doc-note" style="color:#a35c00">${tr("Prix Chine non renseigné pour certains produits : la marge et le coût ne sont pas calculés.","China price not set for some products: margin and cost are not calculated.")}</p>`:""}${table}
     <p class="doc-note">${tr("Document interne SAFEL GROUPAGE. Seules les commandes entièrement payées, non annulées et non intégralement remboursées sont incluses dans les ventes, coûts et marges. Les prix Chine et les marges ne doivent jamais être diffusés aux clients.","SAFEL GROUPAGE internal document. Only fully paid, non-cancelled and non-fully-refunded orders are included in sales, costs and margins. China prices and margins must never be shared with clients.")}</p>`);
 }
 
@@ -3743,6 +3846,7 @@ function viewStats(){
     return {name:c.name.replace(/^Cycle\s*/i,""),value:revenue,cost,margin:revenue-cost,color:"linear-gradient(180deg,#2a4f92,#0a1f44)"};
   });
   const eligibleAll = db.orders.filter(isEligible);
+  const costMissingAll = ordersCostInfo(eligibleAll).missing;
   const productMap = new Map();
   eligibleAll.forEach(o=>o.items.forEach(it=>productMap.set(it.name,(productMap.get(it.name)||0)+it.qty)));
   const top = Array.from(productMap,([name,value])=>({name,value})).sort((a,b)=>b.value-a.value).slice(0,8);
@@ -3761,7 +3865,7 @@ function viewStats(){
     <div class="grid-2"><div class="card"><div class="card-head"><h3>${t("Évolution des ventes par cycle")}</h3></div><div class="card-body">${barChartHTML(cycleStats)}</div></div><div class="card"><div class="card-head"><h3>${t("Produits les plus commandés")}</h3></div><div class="card-body">${barChartHTML(top.map(x=>({...x,color:"linear-gradient(180deg,#e30613,#a8040d)"})))}</div></div></div>
     <div class="grid-2 mt-2"><div class="card"><div class="card-head"><h3>${t("Répartition des moyens de paiement")}</h3></div><div class="card-body">${donutHTML(methodSegments,tr("Encaissé","Collected"),shortMoney(sum(db.payments,p=>p.amount)))}</div></div><div class="card"><div class="card-head"><h3>${t("Répartition des statuts de paiement")}</h3></div><div class="card-body">${donutHTML(statusSegments,tr("Commandes","Orders"),active.length,true)}</div></div></div>
     <div class="grid-2 mt-2"><div class="card"><div class="card-head"><h3>${tr("Taxes par arrivage","Taxes by arrival")}</h3></div><div class="card-body">${barChartHTML(taxByArrival)}</div></div><div class="card"><div class="card-head"><h3>${tr("Évolution des paiements","Payments evolution")}</h3></div><div class="card-body">${barChartHTML(paymentMonths)}</div></div></div>
-    <div class="card mt-2"><div class="card-head"><h3>${tr("Marge par cycle","Margin by cycle")}</h3></div><div class="card-body">${canSeeCosts()?barChartHTML(cycleStats.map(c=>({name:c.name,value:c.margin,color:"linear-gradient(180deg,#0e9f6e,#067a52)"}))):`<p class="small muted">${tr("Visible uniquement pour les rôles autorisés.","Visible only to authorized roles.")}</p>`}</div></div>`);
+    <div class="card mt-2"><div class="card-head"><h3>${tr("Marge par cycle","Margin by cycle")}</h3></div><div class="card-body">${canSeeCosts()?costMissingAll?`<p class="small muted">${tr("Marge non calculable : certains articles n'ont pas de prix Chine.","Margin not calculable: some items do not have a China price.")}</p>`:barChartHTML(cycleStats.map(c=>({name:c.name,value:c.margin,color:"linear-gradient(180deg,#0e9f6e,#067a52)"}))):`<p class="small muted">${tr("Visible uniquement pour les rôles autorisés.","Visible only to authorized roles.")}</p>`}</div></div>`);
 }
 
 /* =========================================================
@@ -3773,7 +3877,7 @@ function viewUsers(){
   const users = [...db.users].sort((a,b)=>{ if(a.role==="client"&&b.role!=="client") return 1; if(a.role!=="client"&&b.role==="client") return -1; return a.name.localeCompare(b.name); });
   const rows = users.map(u=>{
     const nb = db.orders.filter(o=>o.clientId===u.id).length;
-    return `<tr><td><div class="thumb-text"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><small>${esc(u.email||"—")} · ${esc(u.phone||"—")}</small></div></div></td><td>${badge(t(ROLES[u.role]||u.role),u.role==="client"?"gray":u.role==="superadmin"?"red":"navy")}</td><td class="small">${esc(fmtDate(u.createdAt))}</td><td class="t-center">${u.role==="client"?nb:"—"}</td><td class="t-right nowrap"><button class="btn btn-sm btn-outline" onclick="openUserForm('${u.id}')">✏️</button>${u.id!==me.id?`<button class="btn btn-sm btn-ghost" onclick="openResetPasswordModal('${u.id}')" title="${tr("Modifier le mot de passe","Change password")}">🔑</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteUser('${u.id}')" title="${tr("Supprimer","Delete")}">🗑</button>`:""}</td></tr>`;
+    return `<tr><td><div class="thumb-text"><span class="avatar">${esc(initials(u.name))}</span><div><b>${esc(u.name)}</b><small>${esc(u.email||"—")} · ${esc(u.phone||"—")}</small></div></div></td><td>${badge(t(ROLES[u.role]||u.role),u.role==="client"?"gray":u.role==="superadmin"?"red":"navy")} ${u.disabled?badge(tr("Désactivé","Disabled"),"red"):""}</td><td class="small">${esc(fmtDate(u.createdAt))}</td><td class="t-center">${u.role==="client"?nb:"—"}</td><td class="t-right nowrap"><button class="btn btn-sm btn-outline" onclick="openUserForm('${u.id}')">✏️</button><button class="btn btn-sm btn-ghost" onclick="toggleUserActive('${u.id}')" title="${u.disabled?tr("Réactiver","Reactivate"):tr("Désactiver","Disable")}">${u.disabled?"▶":"⏸"}</button>${u.id!==me.id?`<button class="btn btn-sm btn-ghost" onclick="openResetPasswordModal('${u.id}')" title="${tr("Modifier le mot de passe","Change password")}">🔑</button><button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="deleteUser('${u.id}')" title="${tr("Supprimer","Delete")}">🗑</button>`:""}</td></tr>`;
   }).join("");
   const editableRoles = ["admin","comptable","agent","entrepot"];
   const permRows = ADMIN_PAGES.filter(p=>p.route!=="admin/users").map(p=>`<tr><td><b>${esc(t(p.label))}</b><br><small class="muted">${esc(p.route)}</small></td>${editableRoles.map(r=>`<td class="t-center"><input type="checkbox" class="perm-check" data-role="${r}" data-route="${p.route}" ${(db.settings.permissions[r]||[]).includes(p.route)?"checked":""} ${me.role!=="superadmin"?"disabled":""}></td>`).join("")}</tr>`).join("");
@@ -3785,7 +3889,9 @@ function viewUsers(){
     <div class="card"><div class="table-wrap"><table class="data"><thead><tr><th>${t("Utilisateur")}</th><th>${t("Statut")}</th><th>${tr("Inscription","Registered")}</th><th class="t-center">${t("Commandes")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>
     <div class="section-title">🔐 ${tr("Permissions par rôle","Permissions by role")}</div>
     <div class="card"><div class="table-wrap"><table class="data"><thead><tr><th>${tr("Section","Section")}</th>${editableRoles.map(r=>`<th class="t-center">${esc(t(ROLES[r]))}</th>`).join("")}</tr></thead><tbody>${permRows}</tbody></table></div></div>
-    <div class="doc-actions mt-2"><button class="btn btn-red" onclick="savePermissions()" ${me.role!=="superadmin"?"disabled":""}>${tr("Enregistrer les permissions","Save permissions")}</button><span class="small muted">${tr("Le super administrateur conserve toujours tous les droits.","The super administrator always keeps all rights.")}</span></div>`);
+    <div class="doc-actions mt-2"><button class="btn btn-red" onclick="savePermissions()" ${me.role!=="superadmin"?"disabled":""}>${tr("Enregistrer les permissions","Save permissions")}</button><span class="small muted">${tr("Le super administrateur conserve toujours tous les droits.","The super administrator always keeps all rights.")}</span></div>
+    <div class="section-title">👩‍💼 ${tr("Accès secrétaire","Secretary access")}</div>
+    <div class="card"><div class="card-body"><p class="small muted mb-2">${tr("Cochez les pages opérationnelles auxquelles la secrétaire peut accéder. Les prix Chine, coûts et marges restent totalement inaccessibles à ce rôle.","Select the operational pages the secretary can access. China prices, costs and margins remain completely inaccessible to this role.")}</p><div class="grid-2">${SECRETARY_PAGES.map(p=>`<label class="check"><input type="checkbox" class="secretary-perm-check" data-route="${p.route}" ${(db.settings.permissions.secretaire||[]).includes(p.route)?"checked":""}> ${esc(t(p.label))}</label>`).join("")}</div><button class="btn btn-red mt-2" onclick="saveSecretaryPermissions()" ${me.role!=="superadmin"?"disabled":""}>${tr("Enregistrer les accès secrétaire","Save secretary access")}</button><p class="help">${tr("La secrétaire peut créer des commandes pour les clients et gérer les arrivages et taxes. Elle ne peut pas accéder aux rapports financiers internes.","The secretary can create client orders and manage arrivals and taxes. She cannot access internal financial reports.")}</p></div></div>`);
 }
 function savePermissions(){
   if(currentUser().role!=="superadmin") return toast(tr("Seul un super administrateur peut modifier les permissions.","Only a super administrator can change permissions."), "error");
@@ -3796,9 +3902,19 @@ function savePermissions(){
     if(inp.checked && !perms[role].includes(route)) perms[role].push(route);
     if(!inp.checked) perms[role] = perms[role].filter(r=>r!==route);
   });
+  const secretaryRoutes = (db.settings.permissions.secretaire || DEFAULT_PERMISSIONS.secretaire || []).filter(r=>SECRETARY_PAGES.some(p=>p.route===r));
+  perms.secretaire = secretaryRoutes;
   db.settings.permissions = perms;
   logAction(tr("Permissions mises à jour","Permissions updated"));
   saveDB(); render(); toast(tr("Permissions enregistrées.","Permissions saved."));
+}
+function saveSecretaryPermissions(){
+  if(currentUser().role!=="superadmin") return toast(tr("Seul un super administrateur peut modifier les accès.","Only a super administrator can change access."), "error");
+  const routes = $$(".secretary-perm-check").filter(x=>x.checked).map(x=>x.dataset.route).filter(r=>SECRETARY_PAGES.some(p=>p.route===r));
+  if(!db.settings.permissions) db.settings.permissions = {};
+  db.settings.permissions.secretaire = routes;
+  logAction(tr("Accès secrétaire mis à jour","Secretary access updated"), "", routes.join(", "));
+  saveDB(); render(); toast(tr("Accès secrétaire enregistrés.","Secretary access saved."));
 }
 function roleHelp(role){
   const v = ROLE_HELP[role];
@@ -3826,7 +3942,7 @@ function openCreateUserForm(){
   const me = currentUser();
   if(!me || me.role!=="superadmin") return toast(tr("Seul un super administrateur peut créer un compte.","Only a super administrator can create an account."), "error");
   if(!cloudEnabled || !sbc) return toast(tr("La création de compte nécessite la connexion cloud.","Account creation requires the cloud connection."), "error");
-  const roles = ["client","agent","entrepot","comptable","admin","superadmin"];
+  const roles = ["client","agent","entrepot","comptable","secretaire","admin","superadmin"];
   const pwd = generateTempPassword();
   openModal(tr("Nouvel utilisateur","New user"), `
     <form id="create-user-form" onsubmit="return createUserAccount(event)">
@@ -3969,6 +4085,30 @@ function saveUser(e, id){
   return false;
 }
 
+async function toggleUserActive(id){
+  const me = currentUser();
+  const target = db.users.find(u=>u.id===id);
+  if(!me || !target || me.role!=="superadmin") return toast(tr("Seul un super administrateur peut désactiver un compte.","Only a super administrator can disable an account."), "error");
+  if(target.id===me.id) return toast(tr("Vous ne pouvez pas désactiver votre propre compte.","You cannot disable your own account."), "error");
+  const active = !!target.disabled;
+  if(!confirm(active?tr(`Réactiver le compte de ${target.name} ?`,`Reactivate ${target.name}'s account?`):tr(`Désactiver le compte de ${target.name} ?`,`Disable ${target.name}'s account?`))) return;
+  if(!cloudEnabled || !sbc) return toast(tr("La gestion des comptes nécessite la connexion cloud.","Account management requires the cloud connection."), "error");
+  const {error} = await sbc.rpc("admin_set_user_active",{p_user_id:id,p_active:active});
+  if(error){
+    const msg = String(error.message||error.details||"");
+    const map = {
+      SUPERADMIN_ONLY: tr("Seul un super administrateur peut effectuer cette action.","Only a super administrator can perform this action."),
+      CANNOT_DISABLE_SELF: tr("Vous ne pouvez pas désactiver votre propre compte.","You cannot disable your own account."),
+      LAST_SUPERADMIN: tr("Impossible de désactiver le dernier super administrateur.","Cannot disable the last super administrator."),
+      USER_NOT_FOUND: tr("Compte introuvable.","Account not found.")
+    };
+    toast(map[msg] || (tr("Action impossible : ","Action failed: ")+msg), "error");
+    return;
+  }
+  await refreshCloudData();
+  render();
+  toast(active?tr("Compte réactivé.","Account reactivated."):tr("Compte désactivé.","Account disabled."), "info");
+}
 async function deleteUser(id){
   const me = currentUser();
   const target = db.users.find(u=>u.id===id);
