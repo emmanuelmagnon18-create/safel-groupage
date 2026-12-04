@@ -3590,6 +3590,12 @@ function generateTempPassword(){
   }
   return out + "!";
 }
+function updateCreateRoleHelp(role){
+  const help = document.getElementById("new-role-help");
+  if(help) help.textContent = roleHelp(role);
+  const warn = document.getElementById("superadmin-warning");
+  if(warn) warn.style.display = role==="superadmin" ? "block" : "none";
+}
 function openCreateUserForm(){
   const me = currentUser();
   if(!me || me.role!=="superadmin") return toast(tr("Seul un super administrateur peut créer un compte.","Only a super administrator can create an account."), "error");
@@ -3604,12 +3610,12 @@ function openCreateUserForm(){
         <div class="field"><label>${t("Téléphone")} <span class="muted" style="text-transform:none;font-weight:600">(${tr("facultatif","optional")})</span></label><input class="input" name="phone" placeholder="+228 90 00 00 00" autocomplete="off"></div>
       </div>
       <div class="field-row">
-        <div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role" onchange="document.getElementById('new-role-help').textContent=roleHelp(this.value)">${optionsHTML(roles,"agent",ROLES)}</select></div>
+        <div class="field"><label>${tr("Rôle","Role")}</label><select class="input" name="role" onchange="updateCreateRoleHelp(this.value)">${optionsHTML(roles,"agent",ROLES)}</select></div>
         <div class="field"><label>${tr("Mot de passe temporaire","Temporary password")}</label><div class="flex gap-1"><input class="input" id="new-user-password" name="password" value="${esc(pwd)}" required minlength="6" autocomplete="new-password"><button type="button" class="btn btn-sm btn-outline" onclick="document.getElementById('new-user-password').value=generateTempPassword()">${tr("Générer","Generate")}</button></div></div>
       </div>
       <p id="new-role-help" class="help">${roleHelp("agent")}</p>
       <p class="help">${tr("Le compte est actif immédiatement. Communiquez l'email et le mot de passe à la personne. Elle pourra changer son mot de passe plus tard.","The account is active immediately. Give the email and password to the person. They can change it later.")}</p>
-      ${roles.includes("superadmin")?`<p class="help" style="color:#a35c00">⚠️ ${tr("Le rôle Super administrateur donne tous les droits, y compris la gestion des comptes.","The Super administrator role gives all rights, including account management.")}</p>`:""}
+      <p id="superadmin-warning" class="help" style="display:none;color:#a35c00">⚠️ ${tr("Le rôle Super administrateur donne tous les droits, y compris la gestion des comptes.","The Super administrator role gives all rights, including account management.")}</p>
     </form>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Annuler")}</button><button class="btn btn-red" id="create-user-submit" onclick="document.getElementById('create-user-form').requestSubmit()">${tr("Créer le compte","Create account")}</button>`, null, "narrow");
 }
@@ -3675,13 +3681,16 @@ function copyCreatedAccount(){
   if(!a) return;
   const text = `SAFEL GROUPAGE\nNom : ${a.name}\nEmail : ${a.email}\nMot de passe : ${a.password}\nRôle : ${t(ROLES[a.role]||a.role)}`;
   const done = () => toast(tr("Identifiants copiés.","Credentials copied."));
-  if(navigator.clipboard && navigator.clipboard.writeText){
-    navigator.clipboard.writeText(text).then(done).catch(()=>{});
-  }else{
+  const fallback = () => {
     const ta = document.createElement("textarea");
     ta.value = text; document.body.appendChild(ta); ta.select();
-    try{ document.execCommand("copy"); done(); }catch(e){}
+    try{ document.execCommand("copy"); done(); }catch(e){ toast(tr("Copie impossible. Sélectionnez le texte manuellement.","Copy failed. Select the text manually."), "error"); }
     ta.remove();
+  };
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(done).catch(fallback);
+  }else{
+    fallback();
   }
 }
 function openUserForm(id){
@@ -3716,6 +3725,7 @@ function saveUser(e, id){
   if(email && db.users.some(x=>x.id!==id && String(x.email||"").toLowerCase()===email)) return toast(tr("Email déjà utilisé.","Email already used."), "error");
   if(phone && db.users.some(x=>x.id!==id && normPhone(x.phone)===normPhone(phone))) return toast(tr("Téléphone déjà utilisé.","Phone already used."), "error");
   if(role==="superadmin" && me.role!=="superadmin") return toast(tr("Seul un super administrateur peut attribuer ce rôle.","Only a super administrator can grant this role."), "error");
+  if(role==="superadmin" && (!target || target.role!=="superadmin") && !confirm(tr(`Donner tous les droits de super administrateur à ${target?target.name:name} ?`,`Give full super administrator rights to ${target?target.name:name}?`))) return false;
   if(target && target.noLogin && role!=="client") return toast(tr("Ce client n'a pas de compte de connexion. Créez un compte via « Nouvel utilisateur ».","This client has no login account. Create an account using “New user”."), "error");
   if(id){
     const u = db.users.find(x=>x.id===id);
