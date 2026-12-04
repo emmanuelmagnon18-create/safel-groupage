@@ -1288,7 +1288,7 @@ function openForgotPassword(){
       <div class="pay-line mt-2"><span>WhatsApp</span><b>${esc(db.settings.whatsapp)}</b></div>
     </div>`,
     `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>
-     <a class="btn" style="background:#25D366;color:#053b1c" href="https://wa.me/${wa}?text=${msg}" target="_blank" rel="noopener" onclick="toast('WhatsApp','info')">💬 ${t("Ouvrir WhatsApp")}</a>`, null, "narrow");
+     <a class="btn" style="background:#25D366;color:#053b1c" href="https://wa.me/${wa}?text=${msg}" target="_blank" rel="noopener" onclick="toast('WhatsApp','info')"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l1.9-5.3A8.5 8.5 0 1 1 21 11.5Z"/></svg> ${t("Ouvrir WhatsApp")}</a>`, null, "narrow");
 }
 async function sendPasswordReset(e){
   e.preventDefault();
