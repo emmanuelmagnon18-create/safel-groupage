@@ -69,6 +69,11 @@ img{max-width:100%}
 .auth-hint{font-size:11.5px;color:var(--muted);margin-top:8px;line-height:1.45}
 .link-btn{border:0;background:none;color:var(--blue);font-size:12px;font-weight:700;cursor:pointer;padding:0;text-align:left}
 .link-btn:hover{text-decoration:underline}
+.auth-point .ico{color:var(--red)}
+.auth-point .ico svg{width:18px;height:18px;display:block}
+.auth-h2-icon{display:inline-flex;align-items:center;vertical-align:-3px;margin-left:5px;color:var(--red)}
+.auth-h2-icon svg{width:22px;height:22px;display:block}
+.auth-card-tagline{display:none}
 
 /* ---------- APP SHELL ---------- */
 .topbar{height:70px;background:#fff;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;padding:0 24px;position:sticky;top:0;z-index:40;gap:14px}
@@ -226,6 +231,27 @@ table.data tbody tr:hover{background:#fbfcff}
   .auth-points{margin-top:20px;gap:10px}
   .auth-point{font-size:13px}
   .auth-foot{display:none}
+}
+@media(max-width:900px){
+  .auth-side{flex-direction:column;align-items:center;justify-content:flex-start;padding:16px 16px 26px;min-height:100vh;min-height:100dvh}
+  .auth-lang{position:static;align-self:flex-end;margin-bottom:10px}
+  .auth-card{margin-block:auto;padding:26px 22px 22px}
+  .auth-card-logo{width:min(240px,100%);margin-bottom:4px}
+  .auth-card-tagline{display:block;text-align:center;font-size:12px;font-weight:700;color:var(--red);margin:0 0 16px;letter-spacing:.1px}
+  .auth-card h2{font-size:23px}
+  .auth-sub{font-size:14px;line-height:1.5;margin-bottom:18px}
+  .auth-tabs button{font-size:14px;padding:11px}
+  .field label{font-size:12px;letter-spacing:.35px}
+  .input{font-size:16px;padding:12px 13px}
+  .link-btn{font-size:13px}
+  .auth-hint{font-size:12px}
+  .auth-h2-icon svg{width:20px;height:20px}
+}
+@media(max-width:380px){
+  .auth-side{padding:12px 12px 20px}
+  .auth-card{padding:22px 18px 20px}
+  .auth-card-logo{width:min(220px,100%)}
+  .auth-sub{font-size:13.5px}
 }
 @media(max-width:640px){
   .toolbar select.input{max-width:100%!important}
@@ -1451,10 +1477,16 @@ function render404(){
 
 /* ---------- Auth view ---------- */
 function renderAuth(){
+  const ai = {
+    bag: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8h12l-1.1 11H7.1L6 8Z"/><path d="M9 8V6.5a3 3 0 0 1 6 0V8"/></svg>`,
+    receipt: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5h12v17l-2-1.4-2 1.4-2-1.4-2 1.4-2-1.4-2 1.4v-17Z"/><path d="M9 7.5h6M9 11h6M9 14.5h4"/></svg>`,
+    box: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5 12 3l8 4.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5"/><path d="M12 12v9"/><path d="m8.2 5.2 7.8 4.4"/></svg>`,
+    smile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.6 14.3c.8 1.6 2 2.4 3.4 2.4s2.6-.8 3.4-2.4"/><circle cx="9" cy="9.6" r="1" fill="currentColor" stroke="none"/><circle cx="15" cy="9.6" r="1" fill="currentColor" stroke="none"/></svg>`
+  };
   const loginForm = `
     <form id="login-form" onsubmit="return doLogin(event)">
-      <div class="field"><label>${t("Email ou téléphone")}</label><input class="input" name="identifier" placeholder="${tr("vous@exemple.com ou +228…","you@example.com or +228…")}" required autocomplete="username"></div>
-      <div class="field"><label>${t("Mot de passe")}</label><input class="input" type="password" name="password" placeholder="••••••••" required autocomplete="current-password"></div>
+      <div class="field"><label>${t("Email ou téléphone")}</label><input class="input" name="identifier" placeholder="${tr("Email ou +228…","Email or +228…")}" required autocomplete="username"></div>
+      <div class="field"><label>${t("Mot de passe")}</label><input class="input" type="password" name="password" placeholder="${tr("Votre mot de passe","Your password")}" required autocomplete="current-password"></div>
       <button class="btn btn-red btn-block" type="submit">${t("Se connecter")}</button>
       <div style="text-align:center;margin-top:12px"><button type="button" class="link-btn" onclick="openForgotPassword()">${t("Mot de passe oublié ?")}</button></div>
     </form>`;
@@ -1472,6 +1504,9 @@ function renderAuth(){
       <button class="btn btn-red btn-block" type="submit">${t("Créer mon compte")}</button>
       <p class="auth-hint" style="text-align:center">${tr("Inscription libre et immédiate. Aucune validation admin requise.","Free and immediate registration. No admin approval required.")}</p>
     </form>`;
+  const authTitle = ui.authTab==="login"
+    ? `${tr("Bon retour","Welcome back")}<span class="auth-h2-icon">${ai.smile}</span>`
+    : t("Créer un compte");
   $("#app").innerHTML = `
   <div class="auth">
     <section class="auth-brand">
@@ -1480,9 +1515,9 @@ function renderAuth(){
         <h1>${tr("Vos achats groupés,","Your group buys,")}<br><em>${tr("simplifiés.","simplified.")}</em></h1>
         <p>${tr("Consultez les catalogues du cycle en cours, composez votre commande et suivez chaque étape jusqu'à la livraison.","Browse the current cycle catalogs, build your order and follow every step until delivery.")}</p>
         <div class="auth-points">
-          <div class="auth-point"><span class="ico">🛍️</span><div><b>${tr("Catalogue par cycle","Catalog by cycle")}</b>${tr("Des produits sélectionnés, des prix clairs, des variantes disponibles.","Curated products, clear prices, available variants.")}</div></div>
-          <div class="auth-point"><span class="ico">🧾</span><div><b>${tr("Commande et PDF instantanés","Instant order and PDF")}</b>${tr("Référence unique, récapitulatif téléchargeable, confirmation WhatsApp.","Unique reference, downloadable summary, WhatsApp confirmation.")}</div></div>
-          <div class="auth-point"><span class="ico">📦</span><div><b>${tr("Suivi complet","Full tracking")}</b>${tr("Paiements, arrivages, taxes et récupération de vos colis.","Payments, arrivals, taxes and package collection.")}</div></div>
+          <div class="auth-point"><span class="ico">${ai.bag}</span><div><b>${tr("Catalogue par cycle","Catalog by cycle")}</b>${tr("Des produits sélectionnés, des prix clairs, des variantes disponibles.","Curated products, clear prices, available variants.")}</div></div>
+          <div class="auth-point"><span class="ico">${ai.receipt}</span><div><b>${tr("Commande et PDF instantanés","Instant order and PDF")}</b>${tr("Référence unique, récapitulatif téléchargeable, confirmation WhatsApp.","Unique reference, downloadable summary, WhatsApp confirmation.")}</div></div>
+          <div class="auth-point"><span class="ico">${ai.box}</span><div><b>${tr("Suivi complet","Full tracking")}</b>${tr("Paiements, arrivages, taxes et récupération de vos colis.","Payments, arrivals, taxes and package collection.")}</div></div>
         </div>
       </div>
       <div class="auth-foot"><span>© 2026 SAFEL GROUPAGE</span><span>FCFA · ${tr("Français","English")}</span><span>+228 96 04 53 69</span><span>safelgroupage.com</span></div>
@@ -1490,12 +1525,13 @@ function renderAuth(){
     <main class="auth-side">
       <div class="auth-lang"><button class="${LANG==="fr"?"active":""}" onclick="setLang('fr')">FR</button><button class="${LANG==="en"?"active":""}" onclick="setLang('en')">EN</button></div>
       <div class="auth-card">
-        <img src="logo-safel.png" class="auth-card-logo" alt="SAFEL GROUPAGE">
+        <img src="logo-safel-card.png" class="auth-card-logo" alt="SAFEL GROUPAGE">
+        <p class="auth-card-tagline">${tr("Achetez en groupe, économisez plus !","Buy together, save more!")}</p>
         <div class="auth-tabs">
           <button type="button" class="${ui.authTab==="login"?"active":""}" onclick="switchAuth('login')">${t("Connexion")}</button>
           <button type="button" class="${ui.authTab==="register"?"active":""}" onclick="switchAuth('register')">${t("Inscription")}</button>
         </div>
-        <h2>${ui.authTab==="login"?tr("Bon retour 👋","Welcome back 👋"):t("Créer un compte")}</h2>
+        <h2>${authTitle}</h2>
         <p class="auth-sub">${ui.authTab==="login"?tr("Connectez-vous à votre espace SAFEL GROUPAGE.","Log in to your SAFEL GROUPAGE space."):tr("Quelques informations suffisent pour commander.","A few details are enough to start ordering.")}</p>
         ${ui.authTab==="login"?loginForm:registerForm}
       </div>
