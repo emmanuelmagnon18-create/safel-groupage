@@ -2938,7 +2938,7 @@ function saveProduct(e, id){
   const showCosts = canSeeCosts();
   const name = f.name.value.trim(), code = f.code.value.trim();
   const priceClient = num(f.priceClient.value);
-  const minQty = parseInt(f.minQty.value,10);
+  const minQty = Number(String(f.minQty.value || "").trim());
   if(!name || !code) return toast(tr("Nom et code produit requis.","Product name and code required."), "error");
   if(priceClient<=0) return toast(tr("Le prix client doit être supérieur à 0.","Client price must be greater than 0."), "error");
   if(!Number.isInteger(minQty) || minQty < 1) return toast(tr("La quantité minimale doit être un nombre entier positif.","Minimum quantity must be a positive integer."), "error");
