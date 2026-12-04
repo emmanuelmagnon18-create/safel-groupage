@@ -727,6 +727,10 @@ function canEditInternalOrder(o){
   const cycle = db.cycles.find(c=>c.id===o.cycleId);
   return !!cycle && cycle.status==="open" && !cycle.archived;
 }
+function canDeleteOrder(){
+  const u = currentUser();
+  return !!u && ["superadmin","admin"].includes(u.role);
+}
 function orderPaymentWhatsAppLink(o){
   const phone = String(db.settings.whatsapp || "+228 96045369").replace(/[^\d]/g,"") || "22896045369";
   const paid = Math.max(0, netPaid(o.id));
@@ -3125,11 +3129,11 @@ function ordersTableHTML(){
   if(!list.length) return emptyState("🧾",t("Aucune commande"),tr("Aucune commande ne correspond aux filtres.","No order matches the filters."));
   const cards = list.map(o=>{
     const ps = payStatusKey(o);
-    return `<div class="order-card"><div class="flex between center gap-1 wrap"><b>${esc(o.ref)}</b><div>${isCancelled(o)?badge(t("Annulée"),"gray"):""} ${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</div></div><div class="small muted" style="margin-top:2px">${esc(fmtDate(o.createdAt))} · ${esc(cycleName(o.cycleId))}</div><div class="pay-line"><span>${t("Client")}</span><b>${esc(o.clientName||clientName(o.clientId))}</b></div><div class="pay-line"><span>${t("Montant")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${t("Encaissé")}</span><b style="color:var(--green)">${money(Math.max(0,netPaid(o.id)))}</b></div><div class="doc-actions" style="margin-top:10px"><button class="btn btn-sm btn-outline" onclick="openAdminOrder('${o.id}')">${t("Gérer")}</button></div></div>`;
+    return `<div class="order-card"><div class="flex between center gap-1 wrap"><b>${esc(o.ref)}</b><div>${isCancelled(o)?badge(t("Annulée"),"gray"):""} ${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</div></div><div class="small muted" style="margin-top:2px">${esc(fmtDate(o.createdAt))} · ${esc(cycleName(o.cycleId))}</div><div class="pay-line"><span>${t("Client")}</span><b>${esc(o.clientName||clientName(o.clientId))}</b></div><div class="pay-line"><span>${t("Montant")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${t("Encaissé")}</span><b style="color:var(--green)">${money(Math.max(0,netPaid(o.id)))}</b></div><div class="doc-actions" style="margin-top:10px"><button class="btn btn-sm btn-outline" onclick="openAdminOrder('${o.id}')">${t("Gérer")}</button>${canDeleteOrder()?`<button class="btn btn-sm btn-ghost" style="color:#b91c1c" onclick="adminDeleteOrder('${o.id}')" title="${t("Supprimer")}">🗑</button>`:""}</div></div>`;
   }).join("");
   return `<div class="order-cards">${cards}</div><div class="table-wrap admin-orders-table"><table class="data orders-table"><thead><tr><th>${t("Référence")}</th><th>${t("Client")}</th><th>${t("Cycle")}</th><th class="t-right">${t("Montant")}</th><th class="t-right">${t("Encaissé")}</th><th class="t-right">${t("Solde restant")}</th><th>${t("Statut")}</th><th>${t("Moyen de paiement")}</th><th></th></tr></thead><tbody>${list.map(o=>{
     const ps = payStatusKey(o), methods=orderMethods(o.id);
-    return `<tr><td><b>${esc(o.ref)}</b><br><small class="muted">${esc(fmtDate(o.createdAt))}</small></td><td>${esc(o.clientName||clientName(o.clientId))}<br><small class="muted">${esc(o.clientPhone||"—")}</small></td><td class="small">${esc(cycleName(o.cycleId))}</td><td class="t-right"><b>${money(o.total)}</b></td><td class="t-right">${money(Math.max(0,netPaid(o.id)))}</td><td class="t-right" style="color:${orderBalance(o)>0?"var(--red)":"var(--green)"}">${money(orderBalance(o))}</td><td>${isCancelled(o)?badge(t("Annulée"),"gray"):badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</td><td class="small">${methods.length?methods.join(", "):"—"}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="openAdminOrder('${o.id}')">${t("Gérer")}</button></td></tr>`;
+    return `<tr><td><b>${esc(o.ref)}</b><br><small class="muted">${esc(fmtDate(o.createdAt))}</small></td><td>${esc(o.clientName||clientName(o.clientId))}<br><small class="muted">${esc(o.clientPhone||"—")}</small></td><td class="small">${esc(cycleName(o.cycleId))}</td><td class="t-right"><b>${money(o.total)}</b></td><td class="t-right">${money(Math.max(0,netPaid(o.id)))}</td><td class="t-right" style="color:${orderBalance(o)>0?"var(--red)":"var(--green)"}">${money(orderBalance(o))}</td><td>${isCancelled(o)?badge(t("Annulée"),"gray"):badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</td><td class="small">${methods.length?methods.join(", "):"—"}</td><td class="t-right" style="white-space:nowrap"><button class="btn btn-sm btn-outline" onclick="openAdminOrder('${o.id}')">${t("Gérer")}</button>${canDeleteOrder()?`<button class="btn btn-sm btn-ghost" style="color:#b91c1c;margin-left:4px" onclick="adminDeleteOrder('${o.id}')" title="${t("Supprimer")}">🗑</button>`:""}</td></tr>`;
   }).join("")}</tbody></table></div>`;
 }
 function renderOrdersTable(){
@@ -3282,7 +3286,7 @@ function openAdminOrder(id){
       ${canSeeCosts()?costMissing?`<div class="order-box" style="background:#fffaf0;border-color:#f3dfb8"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><p class="small" style="color:#a35c00">⚠️ ${tr("Prix Chine non renseigné pour un ou plusieurs articles. La marge n'est pas calculée.","China price not set for one or more items. Margin is not calculated.")}</p></div>`:`<div class="order-box"><h4>📊 ${tr("Rentabilité (interne)","Profitability (internal)")}</h4><div class="pay-line"><span>${t("Chiffre d'affaires")}</span><b>${money(o.total)}</b></div><div class="pay-line"><span>${tr("Coût d'achat Chine","China purchase cost")}</span><b>${money(cost)}</b></div><div class="pay-line"><span>${t("Marge")}</span><b style="color:var(--green)">${money(o.total-cost)}</b></div></div>`:""}
     </div>
     <p class="print-hint">${tr("Le PDF client ne contient ni les prix Chine ni les marges. Toute action sensible est journalisée.","The client PDF contains no China prices or margins. Every sensitive action is logged.")}</p>`,
-    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${canEditInternalOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',true)">✏️ ${tr("Modifier les articles","Edit items")}</button>`:""}${!isCancelled(o)&&["superadmin","admin"].includes(currentUser().role)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
+    `<button class="btn btn-outline" onclick="closeModal()">${t("Fermer")}</button>${canEditInternalOrder(o)?`<button class="btn btn-outline" onclick="openOrderEditor('${o.id}',true)">✏️ ${tr("Modifier les articles","Edit items")}</button>`:""}${!isCancelled(o)&&["superadmin","admin"].includes(currentUser().role)?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminCancelOrder('${o.id}')">${t("Annuler la commande")}</button>`:""}${canDeleteOrder()?`<button class="btn btn-ghost" style="color:#b91c1c" onclick="adminDeleteOrder('${o.id}')">🗑 ${tr("Supprimer","Delete")}</button>`:""}<button class="btn btn-outline" onclick="printOrder('${o.id}')">📄 ${tr("PDF commande","Order PDF")}</button>`, null, "wide");
 }
 function addPayment(e, orderId, reopen=true){
   if(currentUser() && currentUser().role==="secretaire") return toast(tr("La secrétaire ne peut pas enregistrer de paiement.","The secretary cannot record payments."), "error");
@@ -3324,6 +3328,37 @@ function adminCancelOrder(id){
   logAction(tr("Commande annulée par l'administration","Order cancelled by admin")+" : "+o.ref, old, true);
   if(typeof recalcCycleTaxes==="function") recalcCycleTaxes(o.cycleId,{log:false});
   saveDB(); closeModal(); render(); toast(tr("Commande annulée.","Order cancelled."), "info");
+}
+function adminDeleteOrder(id){
+  if(!canDeleteOrder()) return toast(tr("Seul un administrateur peut supprimer une commande.","Only an administrator can delete an order."), "error");
+  const o = db.orders.find(x=>x.id===id); if(!o) return;
+  const label = `${o.ref} — ${o.clientName||clientName(o.clientId)} — ${money(o.total)}`;
+  const note = tr(
+    `Supprimer définitivement la commande ${label} ?\n\nLes paiements, taxes et récupérations liés à cette commande seront aussi supprimés. Cette action est irréversible.`,
+    `Permanently delete order ${label}?\n\nPayments, taxes and pickups linked to this order will also be deleted. This cannot be undone.`
+  );
+  if(!confirm(note)) return;
+  const orderPayments = db.payments.filter(p=>p.orderId===id);
+  const collected = sum(orderPayments,p=>p.amount);
+  const affectedTaxPairs = [];
+  db.arrivals.forEach(a=>{
+    (a.allocations||[]).filter(al=>al.orderId===id).forEach(al=>affectedTaxPairs.push({arrivalId:a.id,clientId:al.clientId}));
+  });
+  db.orders = db.orders.filter(x=>x.id!==id);
+  db.payments = db.payments.filter(p=>p.orderId!==id);
+  db.pickups = (db.pickups||[]).filter(p=>p.orderId!==id);
+  db.arrivals.forEach(a=>{ a.allocations = (a.allocations||[]).filter(al=>al.orderId!==id); });
+  db.notifications = (db.notifications||[]).filter(n=>!String(n.message||"").includes(o.ref));
+  logAction(tr("Commande supprimée","Order deleted")+" : "+o.ref, `${label} · ${tr("Encaissé","Collected")} ${money(collected)}`, tr("Supprimée définitivement","Permanently deleted"));
+  if(typeof recalcCycleTaxes==="function") recalcCycleTaxes(o.cycleId,{log:false});
+  // Supprime les paiements de taxes devenus orphelins pour ce client et cet arrivage.
+  affectedTaxPairs.forEach(pair=>{
+    const still = db.arrivals.some(a=>a.id===pair.arrivalId && (a.allocations||[]).some(al=>al.clientId===pair.clientId));
+    if(!still) db.taxPayments = (db.taxPayments||[]).filter(p=>!(p.arrivalId===pair.arrivalId && p.clientId===pair.clientId));
+  });
+  saveDB();
+  closeModal(); render();
+  toast(tr("Commande supprimée.","Order deleted."), "info");
 }
 function viewAdminPayments(){
   let list = db.payments.slice();
@@ -3367,19 +3402,19 @@ function viewOrdersByCycle(){
   if(!ui.ordersCycle || !cycles.some(c=>c.id===ui.ordersCycle)) ui.ordersCycle = (firstOpenCycle()||cycles[0]||{}).id;
   if(!ui.ordersCycle){ $("#app").innerHTML = shell("admin/orders-cycle", pageHead(t("Commandes par cycle"),"")+`<div class="card">${emptyState("📑",t("Aucun cycle"),tr("Créez un cycle pour générer un document.","Create a cycle to generate a document."))}</div>`); return; }
   const cycle = db.cycles.find(c=>c.id===ui.ordersCycle);
-  const orders = db.orders.filter(o=>o.cycleId===ui.ordersCycle && !isCancelled(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
-  const rows = orders.map(o=>{ const ps=payStatusKey(o); return `<tr><td><b>${esc(o.ref)}</b></td><td>${esc(o.clientName||clientName(o.clientId))}</td><td>${esc(o.clientPhone||"—")}</td><td class="small">${fmtDate(o.createdAt)}</td><td>${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</td><td class="t-right">${money(o.total)}</td><td class="t-right"><button class="btn btn-sm btn-outline" onclick="printOrder('${o.id}')">📄</button></td></tr>`; }).join("");
+  const orders = db.orders.filter(o=>o.cycleId===ui.ordersCycle && isEligible(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
+  const rows = orders.map(o=>{ const ps=payStatusKey(o); return `<tr><td><b>${esc(o.ref)}</b></td><td>${esc(o.clientName||clientName(o.clientId))}</td><td>${esc(o.clientPhone||"—")}</td><td class="small">${fmtDate(o.createdAt)}</td><td>${badge(t(PAY_LABEL[ps]),PAY_TONE[ps])}</td><td class="t-right">${money(o.total)}</td><td class="t-right" style="white-space:nowrap"><button class="btn btn-sm btn-outline" onclick="printOrder('${o.id}')">📄</button>${canDeleteOrder()?`<button class="btn btn-sm btn-ghost" style="color:#b91c1c;margin-left:4px" onclick="adminDeleteOrder('${o.id}')" title="${t("Supprimer")}">🗑</button>`:""}</td></tr>`; }).join("");
   $("#app").innerHTML = shell("admin/orders-cycle", `
-    ${pageHead(t("Commandes par cycle"),tr("Document PDF regroupant les commandes du cycle, classées par client.","PDF document grouping the cycle orders, sorted by client."),`<button class="btn btn-red" onclick="printOrdersByCycle('${ui.ordersCycle}')" ${orders.length?"":"disabled"}>📄 ${t("PDF global")}</button>`)}
-    <div class="toolbar"><select class="input" style="max-width:320px" onchange="ui.ordersCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.ordersCycle?"selected":""}>${esc(c.name)}</option>`).join("")}</select><span class="badge b-green">${orders.length} ${tr("commande(s)","order(s)")}</span></div>
-    <div class="card">${orders.length?`<div class="table-wrap"><table class="data"><thead><tr><th>${t("Référence")}</th><th>${t("Client")}</th><th>${t("Téléphone")}</th><th>${t("Date")}</th><th>${t("Statut")}</th><th class="t-right">${t("Montant")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:emptyState("📑",tr("Aucune commande","No order"),tr("Les commandes non annulées du cycle apparaîtront ici.","Non-cancelled orders from the cycle will appear here."))}</div>
-    <div class="order-box mt-2"><b class="small">ℹ️ ${tr("Règle","Rule")} :</b> <span class="small muted">${tr("le PDF global reprend le document complet de chaque commande, classé par ordre alphabétique du client. Il ne contient aucune donnée interne (prix Chine, marges).","The global PDF includes the full document for each order, sorted alphabetically by client. It contains no internal data (China prices, margins).")}</span></div>`);
+    ${pageHead(t("Commandes par cycle"),tr("Document PDF regroupant uniquement les commandes entièrement payées, classées par client.","PDF document grouping only fully paid orders, sorted by client."),`<button class="btn btn-red" onclick="printOrdersByCycle('${ui.ordersCycle}')" ${orders.length?"":"disabled"}>📄 ${t("PDF global")}</button>`)}
+    <div class="toolbar"><select class="input" style="max-width:320px" onchange="ui.ordersCycle=this.value;render()">${cycles.map(c=>`<option value="${c.id}" ${c.id===ui.ordersCycle?"selected":""}>${esc(c.name)}</option>`).join("")}</select><span class="badge b-green">${orders.length} ${tr("commande(s) entièrement payée(s)","fully paid order(s)")}</span></div>
+    <div class="card">${orders.length?`<div class="table-wrap"><table class="data"><thead><tr><th>${t("Référence")}</th><th>${t("Client")}</th><th>${t("Téléphone")}</th><th>${t("Date")}</th><th>${t("Statut")}</th><th class="t-right">${t("Montant")}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`:emptyState("📑",tr("Aucune commande entièrement payée","No fully paid order"),tr("Seules les commandes entièrement payées, non annulées et non intégralement remboursées sont incluses.","Only fully paid, non-cancelled and non-fully-refunded orders are included."))}</div>
+    <div class="order-box mt-2"><b class="small">ℹ️ ${tr("Règle","Rule")} :</b> <span class="small muted">${tr("le PDF global reprend uniquement les commandes entièrement payées, classées par ordre alphabétique du client. Il ne contient aucune donnée interne (prix Chine, marges).","The global PDF includes only fully paid orders, sorted alphabetically by client. It contains no internal data (China prices, margins).")}</span></div>`);
 }
 function printOrdersByCycle(cycleId){
   const cycle = db.cycles.find(c=>c.id===cycleId);
   if(!cycle) return;
-  const orders = db.orders.filter(o=>o.cycleId===cycleId && !isCancelled(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
-  if(!orders.length) return toast(tr("Aucune commande.","No order."), "error");
+  const orders = db.orders.filter(o=>o.cycleId===cycleId && isEligible(o)).sort((a,b)=>(a.clientName||clientName(a.clientId)).localeCompare(b.clientName||clientName(b.clientId)));
+  if(!orders.length) return toast(tr("Aucune commande entièrement payée.","No fully paid order."), "error");
   const blocks = orders.map((o,i)=>{
     const u = db.users.find(x=>x.id===o.clientId);
     const paid = Math.max(0,netPaid(o.id));
@@ -3396,7 +3431,7 @@ function printOrdersByCycle(cycleId){
   printDoc(tr("Commandes par cycle","Orders by cycle"), `
     <div class="print-meta"><div><b>${t("Cycle")} :</b> ${esc(cycle.name)}</div><div><b>${tr("Période","Period")} :</b> ${esc(fmtDate(cycle.start))} → ${esc(fmtDate(cycle.end))}</div><div><b>${tr("Commandes incluses","Included orders")} :</b> ${orders.length}</div><div><b>${t("Total général")} :</b> ${money(sum(orders,o=>o.total))}</div><div><b>${tr("Montant déjà payé","Amount already paid")} :</b> ${money(sum(orders,o=>Math.max(0,netPaid(o.id))))}</div><div><b>${t("Solde restant")} :</b> ${money(sum(orders,o=>orderBalance(o)))}</div></div>
     ${blocks}
-    <p class="doc-note">${tr("Document SAFEL GROUPAGE. Toutes les commandes non annulées du cycle sont incluses, avec leur statut de paiement. Aucune donnée d'achat interne n'apparaît dans ce document.","SAFEL GROUPAGE document. All non-cancelled orders from the cycle are included, with their payment status. No internal purchase data appears in this document.")}</p>`);
+    <p class="doc-note">${tr("Document SAFEL GROUPAGE. Seules les commandes entièrement payées, non annulées et non intégralement remboursées sont incluses. Aucune donnée d'achat interne n'apparaît dans ce document.","SAFEL GROUPAGE document. Only fully paid, non-cancelled and non-fully-refunded orders are included. No internal purchase data appears in this document.")}</p>`);
 }
 
 /* =========================================================
